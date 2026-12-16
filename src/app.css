@@ -601,9 +601,10 @@ a {
 /* ---------- Reader ---------- */
 
 .reader {
+  --gutter: var(--pad);
   position: relative;
   isolation: isolate;
-  padding: 18px var(--pad) 72px;
+  padding: 18px var(--gutter) 72px;
   /* Text selection is the app's own gesture here; the browser's is switched off. */
   -webkit-user-select: none;
   user-select: none;
@@ -703,12 +704,26 @@ a {
   font-weight: 600;
 }
 
+/* The version / Annotate / History row anchors to the top of the sheet once the
+   title scrolls away, so annotate mode (and History) stay one tap away anywhere
+   in the document. Negative gutters let its background span the sheet edge to
+   edge, hiding the text that scrolls beneath it. */
 .doc-meta {
+  position: sticky;
+  top: 0;
+  z-index: 3;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 16px;
-  margin-top: 14px;
+  margin: 14px calc(var(--gutter) * -1) 0;
+  padding: 0 var(--gutter);
+  border-bottom: 1px solid transparent;
+  background: var(--surface);
+}
+
+.doc-meta.is-stuck {
+  border-bottom-color: var(--border);
 }
 
 .doc-actions {
@@ -1587,7 +1602,8 @@ a {
   }
 
   .reader {
-    padding: 14px 18px 64px;
+    --gutter: 18px;
+    padding: 14px var(--gutter) 64px;
   }
 
   .doc-title {

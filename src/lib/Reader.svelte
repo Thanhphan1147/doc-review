@@ -20,6 +20,8 @@
   let engine = null;
 
   let annotateMode = $state(false);
+  let metaEl = $state(null);
+  let metaStuck = $state(false);
   let liveInfo = $state(null);
   let markBoxes = $state.raw([]);
   let layoutTick = $state(0);
@@ -70,6 +72,27 @@
   $effect(() => {
     const on = annotateMode;
     engine?.setMode(on);
+  });
+
+  // The version / Annotate / History row sticks to the top of the sheet while
+  // reading; it takes a hairline only once it is actually pinned, so content
+  // scrolling beneath it is not cut off mid-air.
+  $effect(() => {
+    const meta = metaEl;
+    if (!meta) return;
+    const sheet = meta.closest('.sheet');
+    if (!sheet) return;
+    const update = () => {
+      const top = sheet.getBoundingClientRect().top + sheet.clientTop;
+      metaStuck = meta.getBoundingClientRect().top <= top + 0.5;
+    };
+    update();
+    sheet.addEventListener('scroll', update, { passive: true });
+    window.addEventListener('resize', update);
+    return () => {
+      sheet.removeEventListener('scroll', update);
+      window.removeEventListener('resize', update);
+    };
   });
 
   // Marks — saved notes and the live swipe preview — are a layer of tinted boxes
@@ -330,48 +353,51 @@
         >{@html ICON_COPY}</button>
       {/if}
     </div>
-    <div class="doc-meta">
-      <nav class="versions" aria-label="Versions">
-        {#each content.versions as v (v.id)}
-          {@const href = docUrl(content.slug, v)}
-          <a
-            class="version-link"
-            {href}
-            aria-current={v.id === content.versionId ? 'true' : undefined}
-            onclick={(e) => handleNav(e, href)}
-          >{v.id}</a>
-        {/each}
-      </nav>
-      <div class="doc-actions">
-        {#if content.isHead}
-          <button
-            type="button"
-            class="mode-btn"
-            class:is-on={annotateMode}
-            aria-pressed={annotateMode}
-            onclick={() => (annotateMode = !annotateMode)}
-          >{annotateMode ? 'Done' : 'Annotate'}</button>
-        {/if}
+  </header>
+
+  <div class="doc-meta" class:is-stuck={metaStuck} bind:this={metaEl}>
+    <nav class="versions" aria-label="Versions">
+      {#each content.versions as v (v.id)}
+        {@const href = docUrl(content.slug, v)}
+        <a
+          class="version-link"
+          {href}
+          aria-current={v.id === content.versionId ? 'true' : undefined}
+          onclick={(e) => handleNav(e, href)}
+        >{v.id}</a>
+      {/each}
+    </nav>
+    <div class="doc-actions">
+      {#if content.isHead}
         <button
           type="button"
-          class="text-btn"
-          aria-haspopup="dialog"
-          onclick={() => (app.modal = { type: 'history' })}
-        >
-          History {@html ICON_CHEVRON}
-        </button>
-      </div>
-    </div>
-    {#if content.isHead}
-      {#if annotateMode}
-        <p class="mode-bar" role="status">
-          <span><strong>Annotate mode</strong> — swipe over text to select it; hold a heading for its whole section. Scrolling is off.</span>
-        </p>
-      {:else}
-        <p class="gesture-hint">Tap <strong>Annotate</strong>, then swipe over text to add a note — or hold a heading for its whole section.</p>
+          class="mode-btn"
+          class:is-on={annotateMode}
+          aria-pressed={annotateMode}
+          onclick={() => (annotateMode = !annotateMode)}
+        >{annotateMode ? 'Done' : 'Annotate'}</button>
       {/if}
+      <button
+        type="button"
+        class="text-btn"
+        aria-haspopup="dialog"
+        onclick={() => (app.modal = { type: 'history' })}
+      >
+        History {@html ICON_CHEVRON}
+      </button>
+    </div>
+  </div>
+
+  {#if content.isHead}
+    {#if annotateMode}
+      <p class="mode-bar" role="status">
+        <span><strong>Annotate mode</strong> — swipe over text to select it; hold a heading for its whole section. Scrolling is off.</span>
+      </p>
+    {:else}
+      <p class="gesture-hint">Tap <strong>Annotate</strong>, then swipe over text to add a note — or hold a heading for its whole section.</p>
     {/if}
-  </header>
+  {/if}
+
 
   {#if !content.isHead}
     <p class="notice">

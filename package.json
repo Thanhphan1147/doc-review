@@ -1,6 +1,6 @@
 {
   "name": "doc-review",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "private": true,
   "description": "Mobile-first markdown review: read, annotate, versioned updates",
   "type": "module",

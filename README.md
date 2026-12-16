@@ -20,10 +20,10 @@ dependencies.
   column; a reading view with a contents rail on wide screens and a Contents
   sheet on narrow ones; a version strip and History sheet; earlier versions
   open read-only with a notice back to the current one.
-- **Annotate mode** (below): an explicit **Annotate / Done** toggle in the reader, swipe-to-select
+- **Annotate mode** (below): an explicit **Annotate / Done** toggle in the reader (its version strip / Annotate / History row sticks to the top of the sheet while you scroll), swipe-to-select
   while scrolling is off, whole-section notes from a heading, a bottom-sheet composer, saved
   highlights in two colours, tap a highlight to edit or delete, a copy button on every section.
-- **Build version.** The app's version and short commit (`v0.2.2 · 9366440`) sit at the bottom of
+- **Build version.** The app's version and short commit (`v0.2.3 · <short commit>`) sit at the bottom of
   the screen — pinned to the bottom of the sidebar on wide screens, at the end of the page on
   phones and tablets — so a deployed demo can be told apart at a glance. Vite bakes it in from
   `package.json` and `git rev-parse --short HEAD` (or the `VITE_COMMIT_SHA` / `COMMIT_SHA` build
@@ -58,6 +58,10 @@ versions and rollback, rejection events, the diff view — that is step 3.
   once and the page stops scrolling (`.reader.annotating { touch-action: none }` plus
   `preventDefault` on every touch move). **Done** returns to reading and scrolling; a reload always
   starts in read mode; earlier versions never offer the button.
+- **The row anchors while you read.** The version strip / Annotate / History row (`.doc-meta`) is
+  `position: sticky` at the top of the sheet: once the title scrolls away it pins there, edge to
+  edge, and takes a hairline (`is-stuck`) while content passes beneath it. So annotate mode, History
+  and the version links are one tap away at any scroll position on every viewport.
 - **Swipe to select.** In annotate mode, press and drag selects text. While the finger is down the
   highlight is a live preview of exactly what it covers — it follows every move, including into
   margins and line gaps — and on lift the selection snaps to word boundaries at both ends;
