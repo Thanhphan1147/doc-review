@@ -23,7 +23,7 @@ dependencies.
 - **Annotate mode** (below): an explicit **Annotate / Done** toggle in the reader, swipe-to-select
   while scrolling is off, whole-section notes from a heading, a bottom-sheet composer, saved
   highlights in two colours, tap a highlight to edit or delete, a copy button on every section.
-- **Build version.** The app's version and short commit (`v0.2.1 · 38292aa`) sit at the bottom of
+- **Build version.** The app's version and short commit (`v0.2.2 · f808627`) sit at the bottom of
   the screen — pinned to the bottom of the sidebar on wide screens, at the end of the page on
   phones and tablets — so a deployed demo can be told apart at a glance. Vite bakes it in from
   `package.json` and `git rev-parse --short HEAD` (or the `VITE_COMMIT_SHA` / `COMMIT_SHA` build
@@ -58,10 +58,12 @@ versions and rollback, rejection events, the diff view — that is step 3.
   once and the page stops scrolling (`.reader.annotating { touch-action: none }` plus
   `preventDefault` on every touch move). **Done** returns to reading and scrolling; a reload always
   starts in read mode; earlier versions never offer the button.
-- **Swipe to select.** In annotate mode, press and drag selects text, snapped to word boundaries
-  at both ends; holding still without dragging picks the word under the finger; dragging near the
-  top or bottom of the sheet auto-scrolls, so a selection can run past the screen. (With a mouse,
-  press-drag selects at once; a plain click does nothing.)
+- **Swipe to select.** In annotate mode, press and drag selects text. While the finger is down the
+  highlight is a live preview of exactly what it covers — it follows every move, including into
+  margins and line gaps — and on lift the selection snaps to word boundaries at both ends;
+  holding still without dragging picks the word under the finger; dragging near the top or bottom
+  of the sheet auto-scrolls, so a selection can run past the screen. (With a mouse, press-drag
+  selects at once; a plain click does nothing.)
 - **A swipe is never dropped silently.** If the finger starts off text (the header, the mode bar,
   a margin, the gap between blocks), the anchor lands on the first text it reaches; probes 8–24 px
   up/down cover line gaps; a one-move flick still commits; and if the browser's caret-from-point
@@ -83,8 +85,10 @@ versions and rollback, rejection events, the diff view — that is step 3.
 - **Marks.** Range notes paint in the accent tint (`--mark-text`), section
   notes in amber (`--mark-heading`), through the CSS Custom Highlight API, so
   the article DOM is never wrapped or mutated. Highlights are rebuilt from the
-  API after a reload. Where that API is unavailable, a small dark chip at the
-  bottom names the live selection instead; where `<dialog>.showModal` is
+  API after a reload. The transient swipe preview does not depend on that API:
+  it is a fixed layer of rects over the text, so it repaints on every move in
+  every browser; where `CSS.highlights` is unavailable a small dark chip at the
+  bottom also names the live selection, and where `<dialog>.showModal` is
   missing, the sheet falls back to a plain open dialog.
 - **Tap a highlight** to reopen its note: edit the text, delete it, or (on an
   earlier version) read it. Notes belong to the version they were written on;

@@ -618,12 +618,26 @@ a {
   background-color: var(--mark-heading);
 }
 
-::highlight(sel-range) {
-  background-color: rgba(27, 108, 128, 0.32);
+/* The live selection preview while a swipe is in progress: fixed rects over the
+   text, painted above it with multiply so it matches the mark tints. It follows
+   the finger on every move, including character-level progress before the
+   selection snaps to words on lift. */
+.live-layer {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  pointer-events: none;
 }
 
-::highlight(sel-section) {
-  background-color: rgba(168, 111, 12, 0.36);
+.live-layer span {
+  position: absolute;
+  border-radius: 2px;
+  background: rgba(27, 108, 128, 0.32);
+  mix-blend-mode: multiply;
+}
+
+.live-layer[data-kind="section"] span {
+  background: rgba(168, 111, 12, 0.36);
 }
 
 /* Annotate mode owns the finger: swipes select, the reader does not scroll. */
