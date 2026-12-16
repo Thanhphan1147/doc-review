@@ -25,7 +25,7 @@ dependencies.
   while scrolling is off, whole-section selections from a heading in annotate/delete, a bottom-sheet
   composer for notes, an editor sheet for replacements or a confirmation sheet for deletions, saved
   highlights in two colours, tap a highlight to edit or delete, a copy button on every section.
-- **Build version.** The app's version and short commit (`v0.4.0 · <short commit>`) sit at the bottom of
+- **Build version.** The app's version and short commit (`v0.4.1 · <short commit>`) sit at the bottom of
   the screen — pinned to the bottom of the sidebar on wide screens, at the end of the page on
   phones and tablets — so a deployed demo can be told apart at a glance. Vite bakes it in from
   `package.json` and `git rev-parse --short HEAD` (or the `VITE_COMMIT_SHA` / `COMMIT_SHA` build
@@ -54,20 +54,20 @@ rollback, rejection events, the diff view — that is the hand-off step.
 
 ## Annotate, update and delete modes
 
-- **The mode buttons.** The head version's reader carries **Annotate** and **Delete** toggles next to
-  History. Each is a toggle: tapping it turns that mode on (ink fill, `aria-pressed`), tapping it
-  again — or the **Done** button in the bar under the header — returns to reading; tapping the other
-  button switches modes directly. Off, the page is a plain reading view: swipes scroll, and tapping a
-  highlighted passage or a section heading still reopens its note. A mode turns the reader into a
-  selector: swipes select text at once and the page stops scrolling (`.reader.annotating
-  { touch-action: none }` plus `preventDefault` on every touch move). A reload always starts in read
-  mode; earlier versions never offer the buttons. History keeps its word on wide screens and folds to
-  a clock icon on phones so the row still fits.
+- **The mode buttons.** The head version's reader carries **Annotate**, **Update** and **Delete**
+  toggles next to History. Each is a toggle: tapping it turns that mode on (ink fill,
+  `aria-pressed`), tapping it again — or the **Done** button in the bar under the header — returns
+  to reading; tapping another button switches modes directly. Off, the page is a plain reading
+  view: swipes scroll, and tapping a highlighted passage or a section heading still reopens its
+  note. A mode turns the reader into a selector: swipes select text at once and the page stops
+  scrolling (`.reader.annotating { touch-action: none }` plus `preventDefault` on every touch
+  move). A reload always starts in read mode; earlier versions never offer the buttons. History
+  keeps its word on wide screens and folds to a clock icon on phones so the row still fits.
 - **The row anchors while you read.** The version strip / mode buttons / History row (`.doc-meta`) is
   `position: sticky` at the top of the sheet: once the title scrolls away it pins there, edge to
   edge, and takes a hairline (`is-stuck`) while content passes beneath it. So the modes, History
   and the version links are one tap away at any scroll position on every viewport.
-- **Swipe to select.** In either mode, press and drag selects text. While the finger is down the
+- **Swipe to select.** In any mode, press and drag selects text. While the finger is down the
   highlight is a live preview of exactly what it covers — it follows every move, including into
   margins and line gaps — and on lift the selection snaps to word boundaries at both ends;
   holding still without dragging picks the word under the finger; dragging near the top or bottom
@@ -80,17 +80,16 @@ rollback, rejection events, the diff view — that is the hand-off step.
   under the point → its line boxes → a binary search for the nearest character) finds the caret
   instead. Anything that still throws inside a gesture is reported as a "Selection failed: …" toast
   rather than doing nothing.
-- **A heading is a section.** Press and hold on a heading selects the whole section — the heading
-  and everything under it — and paints it amber (annotate) or red (delete). In Annotate mode a
-  drag that begins in a heading selects inside that heading only and stops at the end of the
-  heading line. In Delete mode a heading is always its whole section: touching, swiping or
-  dragging anywhere on a heading selects the section (live preview included), any selection that
-  touches a heading pulls in its whole section, and the server does the same for any API
-  selection that overlaps a heading block — so deleting a section heading always deletes the
-  heading plus everything under it, sub-headings included. In Update mode a heading is not
-  expanded: touching it selects the heading's own text so it can be renamed. The confirm sheet says so: its title
-  is **Delete this section?**, the reference reads `Section · path`, and the note line says the
-  heading and everything under it (sub-sections included) will be deleted.
+- **A heading is a section.** In Annotate and Delete modes a heading always means its whole
+  section — the heading and everything under it: touching, swiping or holding on a heading selects
+  the section (live preview included), and in Annotate mode it becomes a section note (amber). In
+  Delete mode any selection that touches a heading pulls in its whole section, and the server does
+  the same for any API selection that overlaps a heading block — so deleting a section heading
+  always deletes the heading plus everything under it, sub-headings included. In Update mode a
+  heading is not expanded: touching it selects the heading's own text so it can be renamed. The
+  delete confirm sheet says so: its title is **Delete this section?**, the reference reads
+  `Section · path`, and the note line says the heading and everything under it (sub-sections
+  included) will be deleted.
 - **Lifting the finger** opens the note sheet: the quoted passage (or
   `Section · path` for a section note) and a textarea, focused so the keyboard
   opens; the sheet lifts above the keyboard on iOS via `visualViewport` and

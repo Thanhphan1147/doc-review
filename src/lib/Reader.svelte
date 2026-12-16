@@ -552,7 +552,7 @@
       <div class="mode-bar" role="status">
         <span>
           {#if mode === 'annotate'}
-            <strong>Annotate mode</strong> — swipe over text to select it; hold a heading for its whole section. Scrolling is off.
+            <strong>Annotate mode</strong> — swipe over text to select it; a heading selects its whole section. Scrolling is off.
           {:else if mode === 'update'}
             <strong>Update mode</strong>: swipe over text to choose what to replace; a heading selects its own text; lift to edit. Scrolling is off.
           {:else}
@@ -562,7 +562,7 @@
         <button type="button" class="mode-done" onclick={() => (mode = 'read')}>Done</button>
       </div>
     {:else}
-      <p class="gesture-hint">Tap <strong>Annotate</strong> to add a note, <strong>Update</strong> to rewrite a passage, or <strong>Delete</strong> to remove one (a heading removes its whole section) — then swipe over the text.</p>
+      <p class="gesture-hint">Tap <strong>Annotate</strong> to add a note, <strong>Update</strong> to rewrite a passage, or <strong>Delete</strong> to remove one — then swipe over the text. A heading takes its whole section (Update edits just the heading).</p>
     {/if}
   {/if}
 

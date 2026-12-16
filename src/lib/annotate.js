@@ -23,8 +23,8 @@ const MOVE_PROBES = (() => {
  * The annotate gesture, in one class:
  *   quick swipe            → scroll (we never touch the event)
  *   hold, then drag        → word-snapped range selection
- *   hold on a heading      → the whole section (amber); dragging after the hold
- *                            selects inside the heading and stops at its end
+ *   a heading              → its whole section in annotate and delete (hold or
+ *                            swipe); update edits the heading's own text only
  *   lift                   → onCommit(draft) with the offsets and quote
  *
  * Touch drives it through touch events (the move listener is non-passive so the
@@ -110,10 +110,11 @@ export class Annotator {
   }
 
   /**
-   * Switch the annotate mode on or off. Off, the reader scrolls and taps only
-   * open existing notes. On, swipes select immediately and scrolling waits.
-   * `action` ('annotate' | 'delete') changes how a selection behaves: delete
-   * keeps heading clicks at the whole section and keeps edge punctuation.
+   * Switch a mode on or off. Off, the reader scrolls and taps only open
+   * existing notes. On, swipes select immediately and scrolling waits.
+   * `action` ('annotate' | 'update' | 'delete') changes how a selection
+   * behaves: annotate and delete take a heading as its whole section; update
+   * edits the heading's own text and keeps edge punctuation (as does delete).
    */
   setMode(on, action = 'annotate') {
     this.mode = Boolean(on);
@@ -318,13 +319,13 @@ export class Annotator {
   _applyCaret(offset) {
     if (this.state !== 'selecting') return;
     if (this.heading) {
-      if (this.action === 'delete') {
-        // In delete mode a heading is always its whole section, drag or not.
+      if (this.action !== 'update') {
+        // A heading is always its whole section (annotate and delete), drag or not.
         this.sectionMode = true;
         this._updateLive();
         return;
       }
-      // A drag that began on a heading selects inside the heading and stops at its end.
+      // Update mode edits the heading's own text: keep the drag inside the heading line.
       this.sectionMode = false;
       const { start, end } = this.heading;
       this.focus = Math.min(Math.max(offset, start), end);
@@ -362,7 +363,7 @@ export class Annotator {
   _selection() {
     const text = this.map.text;
     const heading = this.heading;
-    if (heading && (this.sectionMode || this.action === 'delete')) {
+    if (heading && (this.sectionMode || this.action !== 'update')) {
       return { start: heading.sectionStart, end: heading.sectionEnd, section: heading };
     }
     if (heading) return snapRange(text, this.anchor, this.focus, heading.start, heading.end);
