@@ -366,6 +366,16 @@ a {
   color: var(--accent);
 }
 
+.hist-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.hist-icon {
+  display: none;
+}
+
 /* Annotate mode toggle: quiet outline at rest, ink fill while the mode is on. */
 .mode-btn {
   display: inline-flex;
@@ -647,6 +657,15 @@ a {
   background-color: rgba(168, 111, 12, 0.34);
 }
 
+/* Delete mode tints the selection like the destructive action it is. */
+.mark-box.live-del {
+  background-color: rgba(196, 36, 42, 0.26);
+}
+
+.mark-box.live-del-sec {
+  background-color: rgba(196, 36, 42, 0.32);
+}
+
 /* Annotate mode owns the finger: swipes select, the reader does not scroll. */
 .reader.annotating {
   touch-action: none;
@@ -702,6 +721,22 @@ a {
 
 .mode-bar strong {
   font-weight: 600;
+}
+
+.mode-done {
+  flex: none;
+  min-height: 32px;
+  padding: 0 12px;
+  border: 1px solid var(--control);
+  border-radius: var(--radius-control);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.mode-done:hover {
+  border-color: var(--muted);
 }
 
 /* The version / Annotate / History row anchors to the top of the sheet once the
@@ -1387,6 +1422,17 @@ a {
   background: rgba(168, 111, 12, 0.6);
 }
 
+.swatch-delete {
+  background: rgba(196, 36, 42, 0.55);
+}
+
+.delete-note {
+  margin: 0;
+  font-size: 13.5px;
+  line-height: 1.45;
+  color: var(--muted);
+}
+
 .field-label {
   margin-bottom: -4px;
   font-size: 14px;
@@ -1481,6 +1527,28 @@ a {
 
 .btn-danger {
   color: var(--negative);
+}
+
+.btn-danger-fill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 36px;
+  padding: 0 14px;
+  border-radius: var(--radius-control);
+  background: var(--negative);
+  color: #fff;
+  font-size: 14px;
+  font-weight: 500;
+}
+
+.btn-danger-fill:hover {
+  background: #a81c22;
+}
+
+.btn-danger-fill:disabled {
+  opacity: 0.45;
+  cursor: default;
 }
 
 /* ---------- Toast ---------- */
@@ -1652,12 +1720,35 @@ a {
 
   .composer-actions .btn-primary,
   .composer-actions .btn-text,
-  .composer-actions .btn-outline {
+  .composer-actions .btn-outline,
+  .composer-actions .btn-danger-fill {
     min-height: 44px;
   }
 
   .composer-actions .btn-outline {
     height: auto;
+  }
+
+  .mode-done {
+    min-height: 44px;
+  }
+}
+
+/* History keeps its word on wide screens; on phones it folds to a clock icon so
+   versions, Annotate, Delete and History all fit the sticky row. */
+@media (max-width: 560px) {
+  .hist-btn {
+    justify-content: center;
+    width: 44px;
+    padding: 0;
+  }
+
+  .hist-icon {
+    display: inline-flex;
+  }
+
+  .hist-label {
+    display: none;
   }
 }
 

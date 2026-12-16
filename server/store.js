@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { renderMarkdown, flattenSections, findSection, sectionSource, slugify } from './markdown.js';
+import { applyDeletion, DeletionError } from './deletion.js';
 
 export class HttpError extends Error {
   constructor(status, code, message) {
@@ -459,6 +460,38 @@ export function createStore({ docsDir, dataDir }) {
     return { version, doc: getDoc(slug) };
   }
 
+  /**
+   * Remove the text selected at [start, end) from the head version and register
+   * the result as the next version. The selection is in the reader's rendered
+   * text offsets; applyDeletion maps it back onto the markdown source.
+   */
+  function deleteText(slug, { versionId, start, end } = {}) {
+    const meta = requireMeta(slug);
+    const target = versionId === undefined || versionId === null || versionId === 'head' ? meta.head : String(versionId);
+    if (target !== meta.head) {
+      throw new HttpError(409, 'version_conflict', `Version "${target}" is not the current head "${meta.head}"`);
+    }
+    if (!Number.isInteger(start) || !Number.isInteger(end) || start < 0 || end <= start) {
+      throw new HttpError(400, 'invalid_deletion', 'A deletion needs integer start and end offsets, with 0 <= start < end');
+    }
+    const markdown = readVersionMarkdown(slug, meta.head);
+    let result;
+    try {
+      result = applyDeletion(markdown, { start, end });
+    } catch (err) {
+      if (err instanceof DeletionError) throw new HttpError(422, 'cannot_delete', err.message);
+      throw err;
+    }
+    const quote = result.quote;
+    const short = quote.length > 80 ? `${quote.slice(0, 79)}…` : quote;
+    const { version, doc } = registerVersion(slug, { baseId: meta.head, markdown: result.markdown, note: `Deleted: “${short}”` });
+    return {
+      version,
+      doc,
+      deletion: { fromVersionId: version.baseId, toVersionId: version.id, start, end, quote },
+    };
+  }
+
   return {
     init,
     listDocs,
@@ -475,6 +508,7 @@ export function createStore({ docsDir, dataDir }) {
     getReady,
     getEvents,
     registerVersion,
+    deleteText,
     warnings,
   };
 }

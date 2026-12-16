@@ -62,4 +62,6 @@ export const api = {
   updateAnnotation: (slug, id, body) =>
     sendJson('PATCH', `/api/docs/${seg(slug)}/annotations/${seg(id)}`, body),
   deleteAnnotation: (slug, id) => sendJson('DELETE', `/api/docs/${seg(slug)}/annotations/${seg(id)}`),
+  // Removes the selected text from the head version and registers the next version.
+  deleteText: (slug, body) => sendJson('POST', `/api/docs/${seg(slug)}/deletions`, body),
 };

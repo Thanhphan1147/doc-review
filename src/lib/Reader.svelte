@@ -3,13 +3,14 @@
   import { app } from './state.svelte.js';
   import { docUrl, flattenSections, scrollToSection } from './format.js';
   import { handleNav } from './router.js';
-  import { ICON_CHEVRON, ICON_COPY } from './icons.js';
+  import { ICON_CHEVRON, ICON_COPY, ICON_HISTORY } from './icons.js';
   import { createTextMap } from './textmap.js';
   import { Annotator } from './annotate.js';
   import { toast } from './toast.svelte.js';
   import { VERSION_LABEL } from './version.js';
   import TocList from './TocList.svelte';
   import Composer from './Composer.svelte';
+  import DeleteConfirm from './DeleteConfirm.svelte';
 
   let { content } = $props();
 
@@ -19,7 +20,7 @@
   let map = $state.raw(null);
   let engine = null;
 
-  let annotateMode = $state(false);
+  let mode = $state('read'); // 'read' | 'annotate' | 'delete'
   let metaEl = $state(null);
   let metaStuck = $state(false);
   let liveInfo = $state(null);
@@ -28,6 +29,9 @@
   let composer = $state(null);
   let saving = $state(false);
   let saveError = $state(null);
+  let deleteDraft = $state(null);
+  let deleting = $state(false);
+  let deleteError = $state(null);
 
   const slug = $derived(encodeURIComponent(content.slug));
   const ts = $derived(content.titleSection);
@@ -50,12 +54,12 @@
       map: m,
       content,
       enabled: content.isHead,
-      onCommit: (draft) => openNew(draft),
+      onCommit: (draft) => (mode === 'delete' ? openDelete(draft) : openNew(draft)),
       onLive: (info) => {
         liveInfo = info;
       },
       onError: (err) => {
-        toast(`Annotate failed: ${err && err.message ? err.message : err}`);
+        toast(`Selection failed: ${err && err.message ? err.message : err}`);
       },
     });
     inst.attach();
@@ -68,9 +72,10 @@
     };
   });
 
-  // Annotate mode: swipes select at once and the reader stops scrolling under the finger.
+  // A mode (annotate or delete) owns the finger: swipes select at once and the
+  // reader stops scrolling under it.
   $effect(() => {
-    const on = annotateMode;
+    const on = mode !== 'read';
     engine?.setMode(on);
   });
 
@@ -103,7 +108,7 @@
     const root = rootEl;
     const m = map;
     void layoutTick;
-    void annotateMode; // the header changes height with the mode, so the text moves
+    void mode; // the header changes height with the mode, so the text moves
     if (!root || !m) {
       markBoxes = [];
       return;
@@ -124,7 +129,11 @@
         add(a.start, a.end, 'txt');
       }
     }
-    if (liveInfo) add(liveInfo.start, liveInfo.end, liveInfo.kind === 'section' ? 'live-sec' : 'live-txt');
+    if (liveInfo) {
+      const section = liveInfo.kind === 'section';
+      const tone = mode === 'delete' ? (section ? 'live-del-sec' : 'live-del') : section ? 'live-sec' : 'live-txt';
+      add(liveInfo.start, liveInfo.end, tone);
+    }
     markBoxes = boxes;
   });
 
@@ -325,9 +334,79 @@
       saving = false;
     }
   }
+
+  /* ---------- delete mode ---------- */
+
+  function setMode(next) {
+    mode = mode === next ? 'read' : next;
+  }
+
+  function openDelete(draft) {
+    if (!content.isHead) {
+      engine?.clearLive();
+      return;
+    }
+    deleteError = null;
+    deleteDraft = {
+      ...draft,
+      label: draft.kind === 'section' ? sectionPath(draft.sectionId) : null,
+    };
+  }
+
+  function closeDelete() {
+    engine?.clearLive();
+    deleteDraft = null;
+    deleteError = null;
+  }
+
+  function describeDeleteError(err) {
+    if (err instanceof ApiError) {
+      if (err.status === 0) return 'The server could not be reached. Nothing was deleted.';
+      if (err.code === 'version_conflict') return 'This version is no longer current. Reload the document to delete from the latest version.';
+      return err.message;
+    }
+    return 'Something went wrong while deleting.';
+  }
+
+  async function confirmDelete() {
+    if (!deleteDraft || deleting) return;
+    deleting = true;
+    deleteError = null;
+    try {
+      const res = await api.deleteText(content.slug, {
+        versionId: content.versionId,
+        start: deleteDraft.start,
+        end: deleteDraft.end,
+      });
+      engine?.clearLive();
+      liveInfo = null;
+      deleteDraft = null;
+      mode = 'read';
+      toast(`Deleted — ${res.version.id} is current`);
+      // Swap the new head in place so the reading position is kept.
+      try {
+        const next = await api.content(content.slug);
+        app.annotations = [];
+        app.doc = { ...app.doc, status: 'ready', content: next, error: null };
+      } catch {
+        /* the toast already confirmed the delete; a reload shows the new head */
+      }
+      api
+        .docs()
+        .then((list) => {
+          app.docs = list.docs;
+          app.recent = list.recent || [];
+        })
+        .catch(() => {});
+    } catch (err) {
+      deleteError = describeDeleteError(err);
+    } finally {
+      deleting = false;
+    }
+  }
 </script>
 
-<div class="page reader" class:annotating={annotateMode} bind:this={rootEl}>
+<div class="page reader" class:annotating={mode !== 'read'} bind:this={rootEl}>
   <div class="mark-layer" aria-hidden="true">
     {#each markBoxes as b, i (i)}
       <span
@@ -372,29 +451,45 @@
         <button
           type="button"
           class="mode-btn"
-          class:is-on={annotateMode}
-          aria-pressed={annotateMode}
-          onclick={() => (annotateMode = !annotateMode)}
-        >{annotateMode ? 'Done' : 'Annotate'}</button>
+          class:is-on={mode === 'annotate'}
+          aria-pressed={mode === 'annotate'}
+          onclick={() => setMode('annotate')}
+        >Annotate</button>
+        <button
+          type="button"
+          class="mode-btn"
+          class:is-on={mode === 'delete'}
+          aria-pressed={mode === 'delete'}
+          onclick={() => setMode('delete')}
+        >Delete</button>
       {/if}
       <button
         type="button"
-        class="text-btn"
+        class="text-btn hist-btn"
         aria-haspopup="dialog"
+        aria-label="History"
         onclick={() => (app.modal = { type: 'history' })}
       >
-        History {@html ICON_CHEVRON}
+        <span class="hist-icon" aria-hidden="true">{@html ICON_HISTORY}</span>
+        <span class="hist-label">History {@html ICON_CHEVRON}</span>
       </button>
     </div>
   </div>
 
   {#if content.isHead}
-    {#if annotateMode}
-      <p class="mode-bar" role="status">
-        <span><strong>Annotate mode</strong> — swipe over text to select it; hold a heading for its whole section. Scrolling is off.</span>
-      </p>
+    {#if mode !== 'read'}
+      <div class="mode-bar" role="status">
+        <span>
+          {#if mode === 'annotate'}
+            <strong>Annotate mode</strong> — swipe over text to select it; hold a heading for its whole section. Scrolling is off.
+          {:else}
+            <strong>Delete mode</strong> — swipe over text to choose what to remove; lift to confirm. Scrolling is off.
+          {/if}
+        </span>
+        <button type="button" class="mode-done" onclick={() => (mode = 'read')}>Done</button>
+      </div>
     {:else}
-      <p class="gesture-hint">Tap <strong>Annotate</strong>, then swipe over text to add a note — or hold a heading for its whole section.</p>
+      <p class="gesture-hint">Tap <strong>Annotate</strong> to add a note, or <strong>Delete</strong> to remove a passage — then swipe over the text.</p>
     {/if}
   {/if}
 
@@ -428,5 +523,16 @@
     onsave={saveComposer}
     ondelete={deleteComposer}
     onclose={closeComposer}
+  />
+{/if}
+
+{#if deleteDraft}
+  <DeleteConfirm
+    draft={deleteDraft}
+    versionId={content.versionId}
+    busy={deleting}
+    error={deleteError}
+    onconfirm={confirmDelete}
+    onclose={closeDelete}
   />
 {/if}
