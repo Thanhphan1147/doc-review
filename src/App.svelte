@@ -1,0 +1,204 @@
+<script>
+  import { onMount, tick } from 'svelte';
+  import { api, ApiError } from './lib/api.js';
+  import { app } from './lib/state.svelte.js';
+  import { handleNav, parseRoute } from './lib/router.js';
+  import { flattenSections, scrollToSection } from './lib/format.js';
+  import { ICON_CLOSE } from './lib/icons.js';
+  import Sidebar from './lib/Sidebar.svelte';
+  import Topbar from './lib/Topbar.svelte';
+  import DocList from './lib/DocList.svelte';
+  import Reader from './lib/Reader.svelte';
+  import StateBlock from './lib/StateBlock.svelte';
+  import HistoryList from './lib/HistoryList.svelte';
+  import TocList from './lib/TocList.svelte';
+  import SkeletonList from './lib/SkeletonList.svelte';
+  import SkeletonReader from './lib/SkeletonReader.svelte';
+
+  let seq = 0;
+  let sheetEl = $state(null);
+  let dialogEl = $state(null);
+
+  const route = $derived(app.route);
+  const modalType = $derived(app.modal?.type ?? null);
+  const modalToc = $derived(
+    app.modal?.type === 'toc' && app.doc.content
+      ? flattenSections(app.doc.content.sections).filter((s) => !s.isTitle)
+      : [],
+  );
+
+  function describeError(err) {
+    if (err instanceof ApiError) {
+      if (err.status === 0) return 'The server could not be reached. Check that it is running, then retry.';
+      return err.message;
+    }
+    return 'Something went wrong while loading.';
+  }
+
+  function missingText() {
+    const d = app.doc;
+    if (d.error?.code === 'version_not_found') return `Version “${d.version ?? ''}” doesn't exist for “${d.slug}”.`;
+    return `“${d.slug}” isn't in this library.`;
+  }
+
+  async function load() {
+    const mySeq = ++seq;
+    const r = parseRoute();
+    app.route = r;
+    app.modal = null;
+
+    if (r.name === 'list') {
+      app.doc = { status: 'idle', content: null, error: null, slug: null, version: null };
+      app.list = { status: 'loading', error: null };
+      document.title = 'Documents · doc-review';
+      try {
+        const res = await api.docs();
+        if (mySeq !== seq) return;
+        app.docs = res.docs;
+        app.recent = res.recent || [];
+        app.list = { status: 'ready', error: null };
+      } catch (err) {
+        if (mySeq !== seq) return;
+        app.docs = null;
+        app.recent = [];
+        app.list = { status: 'error', error: describeError(err) };
+      }
+    } else if (r.name === 'doc') {
+      app.doc = { status: 'loading', content: null, error: null, slug: r.slug, version: r.version };
+      document.title = `${r.slug} · doc-review`;
+      const [docsRes, contentRes] = await Promise.all([
+        app.docs ? Promise.resolve({ docs: app.docs, recent: app.recent }) : api.docs().catch(() => null),
+        api.content(r.slug, r.version).then(
+          (c) => ({ ok: true, c }),
+          (e) => ({ ok: false, e }),
+        ),
+      ]);
+      if (mySeq !== seq) return;
+      if (docsRes) {
+        app.docs = docsRes.docs;
+        app.recent = docsRes.recent || [];
+      }
+      if (contentRes.ok) {
+        const content = contentRes.c;
+        if (r.version && content.isHead) {
+          history.replaceState({}, '', `/doc/${encodeURIComponent(r.slug)}`);
+        }
+        app.doc = { status: 'ready', content, error: null, slug: r.slug, version: r.version };
+        document.title = `${content.title} · doc-review`;
+      } else if (contentRes.e instanceof ApiError && contentRes.e.status === 404) {
+        app.doc = { status: 'missing', content: null, error: contentRes.e, slug: r.slug, version: r.version };
+        document.title = 'Not found · doc-review';
+      } else {
+        app.doc = { status: 'error', content: null, error: describeError(contentRes.e), slug: r.slug, version: r.version };
+      }
+    } else {
+      app.doc = { status: 'idle', content: null, error: null, slug: null, version: null };
+      app.list = { status: 'idle', error: null };
+      document.title = 'Page not found · doc-review';
+    }
+
+    await tick();
+    if (mySeq === seq && sheetEl) {
+      sheetEl.scrollTop = 0;
+      sheetEl.focus({ preventScroll: true });
+    }
+  }
+
+  async function pickFromModal(id) {
+    if (dialogEl?.open) dialogEl.close();
+    app.modal = null;
+    await tick();
+    scrollToSection(id);
+  }
+
+  $effect(() => {
+    const type = app.modal?.type ?? null;
+    if (!dialogEl) return;
+    if (type && !dialogEl.open) dialogEl.showModal();
+    if (!type && dialogEl.open) dialogEl.close();
+  });
+
+  onMount(() => {
+    const onNav = () => load();
+    window.addEventListener('popstate', onNav);
+    window.addEventListener('app:navigate', onNav);
+    load();
+    return () => {
+      window.removeEventListener('popstate', onNav);
+      window.removeEventListener('app:navigate', onNav);
+    };
+  });
+</script>
+
+<a class="skip-link" href="#main">Skip to content</a>
+
+<div class="app">
+  <Sidebar docs={app.docs} activeSlug={route.name === 'doc' ? route.slug : null} />
+  <Topbar {route} />
+  <div class="sheet-wrap">
+    <main class="sheet" id="main" tabindex="-1" bind:this={sheetEl}>
+      {#if route.name === 'list'}
+        {#if app.list.status === 'loading'}
+          <SkeletonList />
+        {:else if app.list.status === 'error'}
+          <div class="page">
+            <div class="page-head"><div><h1 class="page-title">Documents</h1></div></div>
+            <StateBlock title="Couldn't load documents" text={app.list.error} onRetry={load} />
+          </div>
+        {:else}
+          <DocList docs={app.docs ?? []} recent={app.recent} />
+        {/if}
+      {:else if route.name === 'doc'}
+        {#if app.doc.status === 'loading'}
+          <SkeletonReader />
+        {:else if app.doc.status === 'error'}
+          <div class="page reader">
+            <StateBlock title="Couldn't load this document" text={app.doc.error} onRetry={load} />
+          </div>
+        {:else if app.doc.status === 'missing'}
+          <div class="page">
+            <StateBlock title="Not found" text={missingText()}>
+              <a class="text-link" href="/" onclick={(e) => handleNav(e, '/')}>All documents</a>
+            </StateBlock>
+          </div>
+        {:else if app.doc.status === 'ready'}
+          <Reader content={app.doc.content} />
+        {/if}
+      {:else}
+        <div class="page">
+          <StateBlock title="Page not found" text="There is nothing at this address.">
+            <a class="text-link" href="/" onclick={(e) => handleNav(e, '/')}>All documents</a>
+          </StateBlock>
+        </div>
+      {/if}
+    </main>
+  </div>
+</div>
+
+<dialog
+  class="modal"
+  bind:this={dialogEl}
+  aria-labelledby="modal-title"
+  onclose={() => (app.modal = null)}
+  onclick={(e) => {
+    if (e.target === dialogEl) dialogEl.close();
+  }}
+>
+  {#if modalType}
+    <div class="modal-head">
+      <h2 class="modal-title" id="modal-title">{modalType === 'history' ? 'History' : 'Contents'}</h2>
+      <button type="button" class="icon-btn" aria-label="Close" onclick={() => dialogEl.close()}>{@html ICON_CLOSE}</button>
+    </div>
+    <div class="modal-body">
+      {#if modalType === 'history' && app.doc.content}
+        <HistoryList content={app.doc.content} />
+      {:else if modalType === 'toc'}
+        {#if modalToc.length}
+          <TocList items={modalToc} onpick={pickFromModal} />
+        {:else}
+          <p class="state-text">This document has no sections yet.</p>
+        {/if}
+      {/if}
+    </div>
+  {/if}
+</dialog>

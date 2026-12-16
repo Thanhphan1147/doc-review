@@ -1,0 +1,8 @@
+export const app = $state({
+  route: { name: 'list' },
+  docs: null,
+  recent: [],
+  list: { status: 'loading', error: null },
+  doc: { status: 'idle', content: null, error: null, slug: null, version: null },
+  modal: null, // { type: 'history' } | { type: 'toc' }
+});
