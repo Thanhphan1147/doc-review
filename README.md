@@ -23,7 +23,7 @@ dependencies.
 - **Annotate mode** (below): an explicit **Annotate / Done** toggle in the reader, swipe-to-select
   while scrolling is off, whole-section notes from a heading, a bottom-sheet composer, saved
   highlights in two colours, tap a highlight to edit or delete, a copy button on every section.
-- **Build version.** The app's version and short commit (`v0.2.2 · f808627`) sit at the bottom of
+- **Build version.** The app's version and short commit (`v0.2.2 · <short-sha>`) sit at the bottom of
   the screen — pinned to the bottom of the sidebar on wide screens, at the end of the page on
   phones and tablets — so a deployed demo can be told apart at a glance. Vite bakes it in from
   `package.json` and `git rev-parse --short HEAD` (or the `VITE_COMMIT_SHA` / `COMMIT_SHA` build
