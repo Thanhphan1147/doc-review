@@ -25,6 +25,29 @@ async function getJson(url) {
   return body;
 }
 
+async function sendJson(method, url, body) {
+  let res;
+  try {
+    res = await fetch(url, {
+      method,
+      headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+  } catch {
+    throw new ApiError('The server could not be reached', 0, 'network');
+  }
+  let data = null;
+  try {
+    data = await res.json();
+  } catch {
+    /* non-JSON body */
+  }
+  if (!res.ok) {
+    throw new ApiError(data?.error?.message || `Request failed (${res.status})`, res.status, data?.error?.code || 'http');
+  }
+  return data;
+}
+
 const seg = (s) => encodeURIComponent(s);
 
 export const api = {
@@ -33,4 +56,10 @@ export const api = {
   content: (slug, version) =>
     getJson(`/api/docs/${seg(slug)}/content${version ? `?version=${seg(version)}` : ''}`),
   ready: (slug) => getJson(`/api/docs/${seg(slug)}/ready`),
+  annotations: (slug, version) =>
+    getJson(`/api/docs/${seg(slug)}/annotations?version=${seg(version || 'head')}`),
+  createAnnotation: (slug, body) => sendJson('POST', `/api/docs/${seg(slug)}/annotations`, body),
+  updateAnnotation: (slug, id, body) =>
+    sendJson('PATCH', `/api/docs/${seg(slug)}/annotations/${seg(id)}`, body),
+  deleteAnnotation: (slug, id) => sendJson('DELETE', `/api/docs/${seg(slug)}/annotations/${seg(id)}`),
 };

@@ -295,12 +295,122 @@ export function createStore({ docsDir, dataDir }) {
   function getAnnotations(slug, { versionId, status } = {}) {
     const meta = requireMeta(slug);
     const all = readAnnotations(slug).annotations;
-    let list = all;
-    if (versionId && versionId !== 'head') {
-      list = list.filter((a) => a.versionId === resolveVersion(meta, versionId).id);
-    }
+    // `?version=` filters to that version; "head" (or "vN") resolves first. No version = every version.
+    const resolvedId = versionId ? resolveVersion(meta, versionId).id : null;
+    let list = resolvedId ? all.filter((a) => a.versionId === resolvedId) : all;
     if (status) list = list.filter((a) => a.status === status);
     return { annotations: list };
+  }
+
+  const ANNOTATION_MAX_COMMENT = 4000;
+
+  function cleanComment(value) {
+    const comment = typeof value === 'string' ? value.trim() : '';
+    if (!comment) throw new HttpError(400, 'invalid_comment', 'A note needs a comment');
+    if (comment.length > ANNOTATION_MAX_COMMENT) {
+      throw new HttpError(400, 'invalid_comment', `Comments are limited to ${ANNOTATION_MAX_COMMENT} characters`);
+    }
+    return comment;
+  }
+
+  function cleanText(value, max) {
+    return typeof value === 'string' ? value.slice(0, max) : '';
+  }
+
+  function nextAnnotationNumber(meta, annotations) {
+    if (Number.isInteger(meta.nextAnnotation) && meta.nextAnnotation > 0) return meta.nextAnnotation;
+    let max = 0;
+    for (const a of annotations) {
+      const m = /^a(\d+)$/.exec(a.id);
+      if (m) max = Math.max(max, Number(m[1]));
+    }
+    return max + 1;
+  }
+
+  /** Add a note to the current head version. Earlier versions are read-only. */
+  function createAnnotation(slug, input = {}) {
+    const meta = requireMeta(slug);
+    const version = resolveVersion(meta, input.versionId ?? 'head');
+    if (version.id !== meta.head) {
+      throw new HttpError(409, 'version_not_head', 'Annotations can only be added to the current version');
+    }
+    const kind = input.kind === undefined ? 'range' : input.kind;
+    if (kind !== 'range' && kind !== 'section') {
+      throw new HttpError(400, 'invalid_annotation', 'kind must be "range" or "section"');
+    }
+    const comment = cleanComment(input.comment);
+
+    let sectionId = null;
+    let start = null;
+    let end = null;
+    let quote = '';
+    if (kind === 'section') {
+      sectionId = typeof input.sectionId === 'string' ? input.sectionId : '';
+      const content = buildContent(meta, version);
+      const section = findSection(content.sections, sectionId);
+      if (!section) throw new HttpError(400, 'invalid_annotation', `No section "${sectionId}" in ${slug} ${version.id}`);
+      if (Number.isInteger(input.start) && input.start >= 0) start = input.start;
+      if (Number.isInteger(input.end) && input.end > 0) end = input.end;
+      quote = cleanText(input.quote, 300) || section.title;
+    } else {
+      start = input.start;
+      end = input.end;
+      if (!Number.isInteger(start) || !Number.isInteger(end) || start < 0 || end <= start) {
+        throw new HttpError(400, 'invalid_annotation', 'A range annotation needs integer start and end with 0 <= start < end');
+      }
+      quote = cleanText(input.quote, ANNOTATION_MAX_COMMENT);
+    }
+
+    const data = readAnnotations(slug);
+    const id = `a${nextAnnotationNumber(meta, data.annotations)}`;
+    const now = iso();
+    const annotation = {
+      id,
+      versionId: version.id,
+      kind,
+      sectionId,
+      start,
+      end,
+      quote,
+      prefix: cleanText(input.prefix, 80),
+      suffix: cleanText(input.suffix, 80),
+      comment,
+      status: 'open',
+      createdAt: now,
+      updatedAt: now,
+    };
+    data.annotations.push(annotation);
+    writeJson(annotationsPath(slug), data);
+    meta.nextAnnotation = Number(id.slice(1)) + 1;
+    writeJson(metaPath(slug), meta);
+    return annotation;
+  }
+
+  function requireEditableAnnotation(slug, id) {
+    const meta = requireMeta(slug);
+    const data = readAnnotations(slug);
+    const index = data.annotations.findIndex((a) => a.id === id);
+    if (index === -1) throw new HttpError(404, 'annotation_not_found', `No annotation "${id}" in ${slug}`);
+    const annotation = data.annotations[index];
+    if (annotation.versionId !== meta.head) {
+      throw new HttpError(409, 'annotation_locked', 'Annotations on an earlier version are read-only');
+    }
+    return { data, index, annotation };
+  }
+
+  function updateAnnotation(slug, id, input = {}) {
+    const { data, annotation } = requireEditableAnnotation(slug, id);
+    annotation.comment = cleanComment(input.comment);
+    annotation.updatedAt = iso();
+    writeJson(annotationsPath(slug), data);
+    return annotation;
+  }
+
+  function deleteAnnotation(slug, id) {
+    const { data, index } = requireEditableAnnotation(slug, id);
+    data.annotations.splice(index, 1);
+    writeJson(annotationsPath(slug), data);
+    return { id };
   }
 
   function getReady(slug) {
@@ -359,6 +469,9 @@ export function createStore({ docsDir, dataDir }) {
     getSections,
     getSection,
     getAnnotations,
+    createAnnotation,
+    updateAnnotation,
+    deleteAnnotation,
     getReady,
     getEvents,
     registerVersion,

@@ -14,18 +14,22 @@ The UI is a **Svelte 5** single-page app (runes, no SvelteKit) built with
 `src/app.css`; the server is Express 5 + markdown-it, no other runtime
 dependencies.
 
-## What exists today (step 1)
+## What exists today (steps 1–2)
 
 - **Reader.** Document list with section and word counts and a latest-version
   column; a reading view with a contents rail on wide screens and a Contents
   sheet on narrow ones; a version strip and History sheet; earlier versions
   open read-only with a notice back to the current one.
+- **Annotate mode** (below): hold-drag word-snapped selection, whole-section
+  notes from a heading, a bottom-sheet composer, saved highlights in two
+  colours, tap a highlight to edit or delete, a copy button on every section.
 - **Versioned store.** `DATA_DIR/<slug>/` holds `meta.json`,
   `annotations.json`, `events.json` and one markdown snapshot per version
   (`versions/v1.md`, `v2.md`, …). The head version is mirrored back to
   `DOCS_DIR/<slug>.md`, so the agent's world stays plain markdown files.
   `registerVersion()` appends a snapshot, moves the head, clears the ready flag
-  and rejects a stale base with `409`; there is no HTTP write route yet.
+  and rejects a stale base with `409`; there is still no HTTP write route for
+  versions.
 - **Sections.** Every document is split by its heading tree. A section runs
   from its heading to the next heading of the same or higher level, so
   `## Methods` includes its `###` children. The leading H1 is the title
@@ -34,13 +38,44 @@ dependencies.
   shifting line numbers. Every top-level block in the rendered HTML carries
   `data-line` and `data-section`; the title in the page header carries the same
   attributes for the title section.
-- **Read API** (below), including `GET /api/docs/:slug/ready` with an `ETag` so
-  a polling agent can stop on `304`.
+- **API** (below): read routes plus writing annotations; `GET
+  /api/docs/:slug/ready` with an `ETag` so a polling agent can stop on `304`.
 
-Not in this step: annotate mode (hold-drag selection, the two mark colours,
-the composer, section-heading selection), annotation writes, `POST` routes for
-versions/rollback/ready, copy buttons. The read shape already carries what
-they need (`data-line`, `data-section`, section source, versions, events).
+Not in this step: the Ready button and its write route, `POST` routes for
+versions and rollback, rejection events, the diff view — that is step 3.
+
+## Annotate mode
+
+- **Quick swipe scrolls.** A drag that moves before the hold registers is left
+  to the browser as a normal scroll; nothing is selected.
+- **Press and hold (~280 ms), then drag** selects text, snapped to word
+  boundaries at both ends; holding without dragging selects the word under
+  the finger. Dragging near the top or bottom of the sheet auto-scrolls.
+  (With a mouse, press-drag selects at once; a plain click does nothing.)
+- **Press and hold on a heading** selects the whole section — the heading and
+  everything under it — and paints it amber; a drag that begins in a heading
+  selects inside that heading only and stops at the end of the heading line.
+- **Lifting the finger** opens the note sheet: the quoted passage (or
+  `Section · path` for a section note) and a textarea, focused so the keyboard
+  opens; the sheet lifts above the keyboard on iOS via `visualViewport` and
+  Chrome resizes the layout viewport (`interactive-widget=resizes-content`).
+  Cancel or Escape leaves nothing behind; Save writes the note through the API.
+- **Marks.** Range notes paint in the accent tint (`--mark-text`), section
+  notes in amber (`--mark-heading`), through the CSS Custom Highlight API, so
+  the article DOM is never wrapped or mutated. Highlights are rebuilt from the
+  API after a reload.
+- **Tap a highlight** to reopen its note: edit the text, delete it, or (on an
+  earlier version) read it. Notes belong to the version they were written on;
+  only the head version accepts new ones.
+- **Copy.** Every section heading carries a copy button (the title row's
+  copies the whole document): it copies that section's raw markdown, subtree
+  included, and shows a "Section copied" toast. On plain `http://` LAN URLs
+  where `navigator.clipboard` is unavailable it falls back to
+  `execCommand('copy')`.
+- Text selection is parked (`user-select: none`) inside the reader: the
+  browser's own selection would fight the custom highlight and the iOS callout
+  menu would cover the text. The trade-off is no keyboard-only way to make a
+  selection yet — noted as an open question.
 
 ## Run locally
 
@@ -83,7 +118,7 @@ docker compose up -d --build     # http://localhost:3080
 `docs/` is mounted at `/docs` and `data/` at `/data`. The container runs as
 `${UID:-1000}:${GID:-1000}` so the store it writes stays owned by you.
 
-## API (read)
+## API
 
 | Method | Path | Returns |
 | --- | --- | --- |
@@ -94,25 +129,42 @@ docker compose up -d --build     # http://localhost:3080
 | GET | `/api/docs/:slug/versions` | `{slug, versions[]}` |
 | GET | `/api/docs/:slug/sections?version=` | `{versionId, headVersionId, isHead, sections}` — heading tree with `{id, level, title, path, startLine, endLine, parentId, isTitle, children}` (endLine exclusive) |
 | GET | `/api/docs/:slug/sections/:sectionId?version=` | `{versionId, isHead, section, source}` — `source` is the raw markdown of the section and its subtree |
-| GET | `/api/docs/:slug/annotations?version=&status=` | `{annotations: []}` — collection exists, writes land in the annotate step |
+| GET | `/api/docs/:slug/annotations?version=&status=` | `{annotations: [...]}` — `version=head` (or `vN`) narrows to one version, no `version` returns every version; `status` is `open` for now |
+| POST | `/api/docs/:slug/annotations` | `201 {annotation}` + `Location`. Body `{versionId?, kind, sectionId?, start?, end?, quote?, prefix?, suffix?, comment}` |
+| PATCH | `/api/docs/:slug/annotations/:id` | `{annotation}`. Body `{comment}` |
+| DELETE | `/api/docs/:slug/annotations/:id` | `{id}` |
 | GET | `/api/docs/:slug/events` | `{events: []}` — rollback events land in the version-workflow step |
 | GET | `/api/docs/:slug/ready` | `{ready, readyAt, headVersionId, annotationCount}` — `Cache-Control: no-store` + `ETag`; send `If-None-Match` for a `304` |
 
-Errors are JSON: `{"error": {"code": "version_not_found", "message": "…"}}`
-with `404` for unknown doc/version/section/route.
+An annotation is
+`{id, versionId, kind: "range"|"section", sectionId, start, end, quote, prefix, suffix, comment, status, createdAt, updatedAt}`.
+`start`/`end` are character offsets into the document's rendered text (the
+title heading's text, then the article body) for the version it was written
+on; range notes also carry `quote` and 32 characters of `prefix`/`suffix`
+context, section notes carry the `sectionId` and quote the heading title.
+
+Write rules: a note can only be added to the head version (`409
+version_not_head`), and edited or deleted only while its version is still head
+(`409 annotation_locked`); `comment` is required and at most 4000 characters
+(`400 invalid_comment`); a range needs integer `start`/`end` with `0 <= start <
+end` and a section note needs a `sectionId` that exists in that version (`400
+invalid_annotation`); unknown ids are `404 annotation_not_found`.
+
+Errors are JSON: `{"error": {"code": "version_not_found", "message": "…"}}`.
 
 ## Layout
 
 ```
-server/        config.js · markdown.js (render + sections) · store.js (versions, mirrors) · api.js · index.js
+server/        config.js · markdown.js (render + sections) · store.js (versions, mirrors, annotations) · api.js · index.js
 src/           main.js · App.svelte · app.css (plain CSS, design tokens)
-  lib/         api.js · router.js · format.js · icons.js · state.svelte.js
-               DocList.svelte · Reader.svelte · Sidebar.svelte · Topbar.svelte · HistoryList.svelte
+  lib/         api.js · router.js · format.js · icons.js · state.svelte.js · toast.svelte.js
+               annotate.js (gesture engine) · textmap.js (text offsets ↔ DOM ranges) · highlights.js · snap.js
+               DocList.svelte · Reader.svelte · Composer.svelte · Sidebar.svelte · Topbar.svelte · HistoryList.svelte
                TocList.svelte · StateBlock.svelte · SkeletonList.svelte · SkeletonReader.svelte · BrandMark.svelte
 public/fonts/  IBM Plex Sans + IBM Plex Mono (self-hosted, copied to dist/ by Vite)
 index.html · vite.config.js
 docs/          three sample markdown files
-test/          markdown.test.js · store.test.js · api.test.js (node --test)
+test/          markdown.test.js · store.test.js · api.test.js · snap.test.js (node --test)
 Dockerfile (multi-stage: Vite build → runtime image) · docker-compose.yml · .github/workflows/ci.yml
 ```
 
@@ -123,10 +175,12 @@ npm test           # API tests use a temp stand-in for dist/, so no build is nee
 npm run build      # the client build; CI runs this before the tests
 ```
 
-36 tests on the Node test runner: section extraction (nesting, setext, fences,
+54 tests on the Node test runner: section extraction (nesting, setext, fences,
 front matter, duplicates, sources), the version store (import, register,
-conflicts, mirrors, re-init warnings, recent versions) and the HTTP API
-(shapes, 404 codes, ETag/304, SPA fallback).
+conflicts, mirrors, re-init warnings, recent versions, annotations and their
+head-version lock), the HTTP API (shapes, 404/409/400 codes, ETag/304, SPA
+fallback, annotation CRUD) and the word-snapping helpers (`snap.js`: collapsed
+caret, gap, backwards drags, heading bounds, context windows).
 
 ## Demo data
 
@@ -135,14 +189,20 @@ reading-flow notes) and are what `npm start` shows. The live demo above mounts
 a copy of those files plus a seeded store: `annotation-model` has `v2`,
 `release-0-4-draft` has `v2` and `v3`, all created with `registerVersion()`
 (the same function the API will call), so the History sheet and read-only
-version view have something real to show.
+version view have something real to show. The demo's `release-0-4-draft` (v3)
+also carries three notes written through `POST .../annotations` — two range
+notes (the passage about annotations surviving a rewrite, and the rollback
+bullet) and one section note on `## Summary` — so both mark colours are visible
+on first open. A fresh checkout starts with no notes.
 
 ## Design notes
 
 App style dealt by the `taste` skill: **framed-sheet** (light) — tinted frame
 with a white sheet, IBM Plex Sans, IBM Plex Mono for IDs and code only, accent
-`#1b6c80` reserved for the current version and links. Lint: 0 FAIL, 9 WARN
-(8 × mono, the dealt face for ids/code; 1 × shadow, on the dialog). Inspector:
-reader 0 FAIL / 0 WARN; document list 0 FAIL / 1 WARN (`hero-void` — the white
-sheet is the library's page surface and three sample documents cannot fill a
-900 px viewport; content spans both columns from the top).
+`#1b6c80` reserved for the current version, links and range marks; amber
+`#a86f0c` is the section-note colour (and the highlight line in the brand
+glyph). Lint: 0 FAIL, 9 WARN (8 × mono, the dealt face for ids/code; 1 ×
+shadow, on the dialog). Inspector: reader 0 FAIL / 0 WARN; document list 0 FAIL
+/ 1 WARN (`hero-void` — the white sheet is the library's page surface and three
+sample documents cannot fill a 900 px viewport; content spans both columns from
+the top).

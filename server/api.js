@@ -46,6 +46,19 @@ export function createApiRouter(store) {
     res.json(store.getAnnotations(req.params.slug, { versionId: req.query.version, status: req.query.status }));
   }));
 
+  r.post('/docs/:slug/annotations', wrap((req, res) => {
+    const annotation = store.createAnnotation(req.params.slug, req.body ?? {});
+    res.status(201).location(`/api/docs/${encodeURIComponent(req.params.slug)}/annotations/${encodeURIComponent(annotation.id)}`).json({ annotation });
+  }));
+
+  r.patch('/docs/:slug/annotations/:id', wrap((req, res) => {
+    res.json({ annotation: store.updateAnnotation(req.params.slug, req.params.id, req.body ?? {}) });
+  }));
+
+  r.delete('/docs/:slug/annotations/:id', wrap((req, res) => {
+    res.json(store.deleteAnnotation(req.params.slug, req.params.id));
+  }));
+
   r.get('/docs/:slug/events', wrap((req, res) => {
     res.json(store.getEvents(req.params.slug));
   }));
