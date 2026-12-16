@@ -1,7 +1,7 @@
 # doc-review
 
-A mobile-first review surface for markdown documents. You read a document, annotate passages, or
-delete them outright; an agent outside this app reads those notes through a small HTTP
+A mobile-first review surface for markdown documents. You read a document, annotate passages,
+update them in place, or delete them outright; an agent outside this app reads those notes through a small HTTP
 API and registers a new version; you keep or roll back that version with a
 reason the next run can read.
 
@@ -20,12 +20,12 @@ dependencies.
   column; a reading view with a contents rail on wide screens and a Contents
   sheet on narrow ones; a version strip and History sheet; earlier versions
   open read-only with a notice back to the current one.
-- **Modes** (below): explicit **Annotate** and **Delete** toggles in the reader (the version strip /
-  mode buttons / History row sticks to the top of the sheet while you scroll), swipe-to-select
-  while scrolling is off, whole-section selections from a heading, a bottom-sheet composer for
-  notes or a confirmation sheet for deletions, saved highlights in two colours, tap a highlight to
-  edit or delete, a copy button on every section.
-- **Build version.** The app's version and short commit (`v0.3.1 · <short commit>`) sit at the bottom of
+- **Modes** (below): explicit **Annotate**, **Update** and **Delete** toggles in the reader (the version
+  strip / mode buttons / History row sticks to the top of the sheet while you scroll), swipe-to-select
+  while scrolling is off, whole-section selections from a heading in annotate/delete, a bottom-sheet
+  composer for notes, an editor sheet for replacements or a confirmation sheet for deletions, saved
+  highlights in two colours, tap a highlight to edit or delete, a copy button on every section.
+- **Build version.** The app's version and short commit (`v0.4.0 · <short commit>`) sit at the bottom of
   the screen — pinned to the bottom of the sidebar on wide screens, at the end of the page on
   phones and tablets — so a deployed demo can be told apart at a glance. Vite bakes it in from
   `package.json` and `git rev-parse --short HEAD` (or the `VITE_COMMIT_SHA` / `COMMIT_SHA` build
@@ -35,8 +35,9 @@ dependencies.
   (`versions/v1.md`, `v2.md`, …). The head version is mirrored back to
   `DOCS_DIR/<slug>.md`, so the agent's world stays plain markdown files.
   `registerVersion()` appends a snapshot, moves the head, clears the ready flag
-  and rejects a stale base with `409`; today the HTTP route that registers a
-  version is `POST /api/docs/:slug/deletions` (a reviewer delete, below).
+  and rejects a stale base with `409`; today the HTTP routes that register a
+  version are `POST /api/docs/:slug/updates` and `POST /api/docs/:slug/deletions`
+  (reviewer edits, below).
 - **Sections.** Every document is split by its heading tree. A section runs
   from its heading to the next heading of the same or higher level, so
   `## Methods` includes its `###` children. The leading H1 is the title
@@ -45,13 +46,13 @@ dependencies.
   shifting line numbers. Every top-level block in the rendered HTML carries
   `data-line` and `data-section`; the title in the page header carries the same
   attributes for the title section.
-- **API** (below): read routes plus writing annotations and deleting text (which registers a new
-  version); `GET /api/docs/:slug/ready` with an `ETag` so a polling agent can stop on `304`.
+- **API** (below): read routes plus writing annotations, updating and deleting text (which
+  registers a new version); `GET /api/docs/:slug/ready` with an `ETag` so a polling agent can stop on `304`.
 
 Not in this step: the Ready button and its write route, `POST` routes for agent versions and
 rollback, rejection events, the diff view — that is the hand-off step.
 
-## Annotate and delete modes
+## Annotate, update and delete modes
 
 - **The mode buttons.** The head version's reader carries **Annotate** and **Delete** toggles next to
   History. Each is a toggle: tapping it turns that mode on (ink fill, `aria-pressed`), tapping it
@@ -86,7 +87,8 @@ rollback, rejection events, the diff view — that is the hand-off step.
   dragging anywhere on a heading selects the section (live preview included), any selection that
   touches a heading pulls in its whole section, and the server does the same for any API
   selection that overlaps a heading block — so deleting a section heading always deletes the
-  heading plus everything under it, sub-headings included. The confirm sheet says so: its title
+  heading plus everything under it, sub-headings included. In Update mode a heading is not
+  expanded: touching it selects the heading's own text so it can be renamed. The confirm sheet says so: its title
   is **Delete this section?**, the reference reads `Section · path`, and the note line says the
   heading and everything under it (sub-sections included) will be deleted.
 - **Lifting the finger** opens the note sheet: the quoted passage (or
@@ -110,6 +112,21 @@ rollback, rejection events, the diff view — that is the hand-off step.
   new version (its note starts `Deleted: “…”`), and the old version keeps its text and its notes.
   Refusals from the server — a selection on the title, a selection that starts or ends inside
   formatted text, a stale version — appear in the sheet and leave the head untouched.
+- **Update mode.** The same swipe gestures select the text to replace (live preview in the accent
+  tint), a heading selects its own text, and lifting opens the update sheet instead of the
+  composer: title **Update this text?**, the quoted selection with an accent swatch, a
+  **Replacement** textarea pre-filled with the selected content (the visible text — inline
+  formatting does not show up as synthetic line breaks), focus in the textarea, **Cancel** and
+  **Save update** (disabled when empty — use Delete mode to remove a passage). Confirming calls
+  `POST /api/docs/:slug/updates` with the head version, the selection's offsets and the edited
+  text; the server replaces the selected source span with the text (inside one block it keeps the
+  block's own syntax — `## `, list/quote markers, fences, surrounding `**`/backticks — and
+  refuses edits that start or end inside formatted text and reach beyond it; across blocks it
+  replaces the whole span), registers the next version with the note `Updated: “old” → “new”` and
+  returns it. The reader swaps the new head in place (same scroll position), leaves the mode and
+  toasts `Updated — vN is current`; the old version keeps its text and its notes, and History
+  gains the new version. Refusals (title, formatted edge, unchanged text, stale version) show
+  their message in the sheet and leave the head untouched.
 - **Marks.** Saved notes and the live swipe preview are both painted as a layer
   of tinted boxes over the text (`.mark-layer`, rebuilt from
   `Range.getClientRects()` and placed relative to the reader, so they scroll
@@ -196,6 +213,7 @@ COMMIT_SHA=$(git rev-parse --short HEAD) docker compose up -d --build     # http
 | DELETE | `/api/docs/:slug/annotations/:id` | `{id}` |
 | GET | `/api/docs/:slug/events` | `{events: []}` — rollback events land in the version-workflow step |
 | POST | `/api/docs/:slug/deletions` | `201 {version, doc, deletion}` + `Location` — removes the selected text from the head version and registers the next version. Body `{versionId, start, end}` |
+| POST | `/api/docs/:slug/updates` | `201 {version, doc, update}` + `Location` — replaces the selected text in the head version with `text` and registers the next version. Body `{versionId, start, end, text}` |
 | GET | `/api/docs/:slug/ready` | `{ready, readyAt, headVersionId, annotationCount}` — `Cache-Control: no-store` + `ETag`; send `If-None-Match` for a `304` |
 
 An annotation is
@@ -237,21 +255,34 @@ max), the response is `{version, doc, deletion: {fromVersionId, toVersionId,
 start, end, quote}}`, and notes written on the previous version stay with it
 (and lock, as with any older version).
 
+**Updates.** `POST /api/docs/:slug/updates` takes the same offsets as a deletion plus `text`, the
+replacement markdown typed in the sheet. The same head check (`409 version_conflict`) and offset
+validation (`400 invalid_update`) apply; `text` must be a string (`400 invalid_update`), non-empty
+and at most 20 000 characters, and the edit must actually change the document (`422
+cannot_update`). `server/update.js` maps the selected rendered-text span back to the block's source
+through the same character alignment and formatting-wrapper rules as deletion, replaces that source
+span with the new markdown (outside the selection the block's prefix/suffix — heading marker, list
+marker, fence lines — stays), applies the same seam tidy-up, and refuses a selection on the title, a
+selection that starts or ends inside formatted text while reaching beyond it, an empty replacement,
+and one that leaves the document unchanged. On success the new version's note is `Updated: “<old>”
+→ “<new>”` (48 chars each), the response is `{version, doc, update: {fromVersionId, toVersionId,
+start, end, quote, text}}`, and notes on the old version stay with it and lock.
+
 Errors are JSON: `{"error": {"code": "version_not_found", "message": "…"}}`.
 
 ## Layout
 
 ```
-server/        config.js · markdown.js (render + sections) · deletion.js (offset → markdown edit) · store.js (versions, mirrors, annotations) · api.js · index.js
+server/        config.js · markdown.js (render + sections) · deletion.js (offset → markdown edit) · update.js (offset → replacement) · store.js (versions, mirrors, annotations) · api.js · index.js
 src/           main.js · App.svelte · app.css (plain CSS, design tokens)
   lib/         api.js · router.js · format.js · icons.js · state.svelte.js · toast.svelte.js · version.js
                annotate.js (gesture engine) · textmap.js (text offsets ↔ DOM ranges) · snap.js
-               DocList.svelte · Reader.svelte · Composer.svelte · DeleteConfirm.svelte · Sidebar.svelte · Topbar.svelte · HistoryList.svelte
+               DocList.svelte · Reader.svelte · Composer.svelte · UpdateSheet.svelte · DeleteConfirm.svelte · Sidebar.svelte · Topbar.svelte · HistoryList.svelte
                TocList.svelte · StateBlock.svelte · SkeletonList.svelte · SkeletonReader.svelte · BrandMark.svelte
 public/fonts/  IBM Plex Sans + IBM Plex Mono (self-hosted, copied to dist/ by Vite)
 index.html · vite.config.js
 docs/          three sample markdown files
-test/          markdown.test.js · store.test.js · api.test.js · snap.test.js · delete.test.js · deletion.api.test.js (node --test)
+test/          markdown.test.js · store.test.js · api.test.js · snap.test.js · delete.test.js · deletion.api.test.js · update.test.js · update.api.test.js (node --test)
 Dockerfile (multi-stage: Vite build → runtime image) · docker-compose.yml · .github/workflows/ci.yml
 ```
 
@@ -262,7 +293,7 @@ npm test           # API tests use a temp stand-in for dist/, so no build is nee
 npm run build      # the client build; CI runs this before the tests
 ```
 
-85 tests on the Node test runner: section extraction (nesting, setext, fences,
+108 tests on the Node test runner: section extraction (nesting, setext, fences,
 front matter, duplicates, sources), the version store (import, register,
 conflicts, mirrors, re-init warnings, recent versions, annotations and their
 head-version lock), the HTTP API (shapes, 404/409/400 codes, ETag/304, SPA
@@ -271,7 +302,11 @@ caret, gap, backwards drags, heading bounds, context windows), and deletions
 (`delete.test.js`: offset space parity, plain/whole-paragraph edits, bold, code,
 links, list items, sections, multi-block seams, fences, blockquotes, refusals —
 plus `deletion.api.test.js`: 201/409/400/422/404 paths, mirror and version
-history, notes locked after a delete).
+history, notes locked after a delete), and updates (`update.test.js`: plain,
+whole-paragraph, bold, code, link, list, ATX/setext heading rename, fence,
+blockquote, multi-line and multi-block replacements, refusals — plus
+`update.api.test.js`: 201/409/400/422/404 paths, update versions and stale ids,
+mirror rewritten, old version kept, notes locked after an update).
 
 ## Demo data
 
@@ -293,7 +328,10 @@ with a white sheet, IBM Plex Sans, IBM Plex Mono for IDs and code only, accent
 `#1b6c80` reserved for the current version, links and range marks; amber
 `#a86f0c` is the section-note colour (and the highlight line in the brand
 glyph); the negative `#c4242a` is used only for deletion (the delete preview
-tints, the confirmation sheet's swatch and its filled Delete button). The build id in the sidebar foot / page foot is mono (its two lines
+tints, the confirmation sheet's swatch and its filled Delete button); Update mode
+reuses the accent tint, the composer's field styles and its primary Save button.
+On phones the three mode buttons drop to their own full-width row under versions
+and History so the row still fits a 360 px screen. The build id in the sidebar foot / page foot is mono (its two lines
 carry `taste-skill-ignore`). Lint: 0 FAIL, 9 WARN (8 × mono, the dealt face for
 ids/code; 1 × shadow, on the dialog). Inspector: reader 0 FAIL / 0 WARN;
 document list 0 FAIL / 1 WARN — `hero-void` (the white sheet is the library's

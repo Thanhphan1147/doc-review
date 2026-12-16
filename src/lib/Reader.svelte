@@ -11,6 +11,7 @@
   import TocList from './TocList.svelte';
   import Composer from './Composer.svelte';
   import DeleteConfirm from './DeleteConfirm.svelte';
+  import UpdateSheet from './UpdateSheet.svelte';
 
   let { content } = $props();
 
@@ -20,7 +21,7 @@
   let map = $state.raw(null);
   let engine = null;
 
-  let mode = $state('read'); // 'read' | 'annotate' | 'delete'
+  let mode = $state('read'); // 'read' | 'annotate' | 'update' | 'delete'
   let metaEl = $state(null);
   let metaStuck = $state(false);
   let liveInfo = $state(null);
@@ -32,6 +33,9 @@
   let deleteDraft = $state(null);
   let deleting = $state(false);
   let deleteError = $state(null);
+  let updateDraft = $state(null);
+  let updating = $state(false);
+  let updateError = $state(null);
 
   const slug = $derived(encodeURIComponent(content.slug));
   const ts = $derived(content.titleSection);
@@ -54,7 +58,11 @@
       map: m,
       content,
       enabled: content.isHead,
-      onCommit: (draft) => (mode === 'delete' ? openDelete(draft) : openNew(draft)),
+      onCommit: (draft) => {
+        if (mode === 'delete') openDelete(draft);
+        else if (mode === 'update') openUpdate(draft);
+        else openNew(draft);
+      },
       onLive: (info) => {
         liveInfo = info;
       },
@@ -72,8 +80,8 @@
     };
   });
 
-  // A mode (annotate or delete) owns the finger: swipes select at once and the
-  // reader stops scrolling under it.
+  // A mode (annotate, update or delete) owns the finger: swipes select at once
+  // and the reader stops scrolling under it.
   $effect(() => {
     const on = mode !== 'read';
     engine?.setMode(on, mode);
@@ -335,11 +343,81 @@
     }
   }
 
-  /* ---------- delete mode ---------- */
+  /* ---------- modes ---------- */
 
   function setMode(next) {
     mode = mode === next ? 'read' : next;
   }
+
+  // Swap the new head in place after an edit so the reading position is kept.
+  async function swapHeadInPlace() {
+    try {
+      const next = await api.content(content.slug);
+      app.annotations = [];
+      app.doc = { ...app.doc, status: 'ready', content: next, error: null };
+    } catch {
+      /* the toast already confirmed the edit; a reload shows the new head */
+    }
+    api
+      .docs()
+      .then((list) => {
+        app.docs = list.docs;
+        app.recent = list.recent || [];
+      })
+      .catch(() => {});
+  }
+
+  /* ---------- update mode ---------- */
+
+  function openUpdate(draft) {
+    if (!content.isHead) {
+      engine?.clearLive();
+      return;
+    }
+    updateError = null;
+    updateDraft = { ...draft };
+  }
+
+  function closeUpdate() {
+    engine?.clearLive();
+    updateDraft = null;
+    updateError = null;
+  }
+
+  function describeUpdateError(err) {
+    if (err instanceof ApiError) {
+      if (err.status === 0) return 'The server could not be reached. Nothing was saved.';
+      if (err.code === 'version_conflict') return 'This version is no longer current. Reload the document to update the latest version.';
+      return err.message;
+    }
+    return 'Something went wrong while saving the update.';
+  }
+
+  async function confirmUpdate(text) {
+    if (!updateDraft || updating) return;
+    updating = true;
+    updateError = null;
+    try {
+      const res = await api.updateText(content.slug, {
+        versionId: content.versionId,
+        start: updateDraft.start,
+        end: updateDraft.end,
+        text,
+      });
+      engine?.clearLive();
+      liveInfo = null;
+      updateDraft = null;
+      mode = 'read';
+      toast(`Updated: ${res.version.id} is current`);
+      await swapHeadInPlace();
+    } catch (err) {
+      updateError = describeUpdateError(err);
+    } finally {
+      updating = false;
+    }
+  }
+
+  /* ---------- delete mode ---------- */
 
   function openDelete(draft) {
     if (!content.isHead) {
@@ -383,21 +461,7 @@
       deleteDraft = null;
       mode = 'read';
       toast(`Deleted — ${res.version.id} is current`);
-      // Swap the new head in place so the reading position is kept.
-      try {
-        const next = await api.content(content.slug);
-        app.annotations = [];
-        app.doc = { ...app.doc, status: 'ready', content: next, error: null };
-      } catch {
-        /* the toast already confirmed the delete; a reload shows the new head */
-      }
-      api
-        .docs()
-        .then((list) => {
-          app.docs = list.docs;
-          app.recent = list.recent || [];
-        })
-        .catch(() => {});
+      await swapHeadInPlace();
     } catch (err) {
       deleteError = describeDeleteError(err);
     } finally {
@@ -446,8 +510,8 @@
         >{v.id}</a>
       {/each}
     </nav>
-    <div class="doc-actions">
-      {#if content.isHead}
+    {#if content.isHead}
+      <div class="mode-group" role="group" aria-label="Review modes">
         <button
           type="button"
           class="mode-btn"
@@ -458,22 +522,29 @@
         <button
           type="button"
           class="mode-btn"
+          class:is-on={mode === 'update'}
+          aria-pressed={mode === 'update'}
+          onclick={() => setMode('update')}
+        >Update</button>
+        <button
+          type="button"
+          class="mode-btn"
           class:is-on={mode === 'delete'}
           aria-pressed={mode === 'delete'}
           onclick={() => setMode('delete')}
         >Delete</button>
-      {/if}
-      <button
-        type="button"
-        class="text-btn hist-btn"
-        aria-haspopup="dialog"
-        aria-label="History"
-        onclick={() => (app.modal = { type: 'history' })}
-      >
-        <span class="hist-icon" aria-hidden="true">{@html ICON_HISTORY}</span>
-        <span class="hist-label">History {@html ICON_CHEVRON}</span>
-      </button>
-    </div>
+      </div>
+    {/if}
+    <button
+      type="button"
+      class="text-btn hist-btn"
+      aria-haspopup="dialog"
+      aria-label="History"
+      onclick={() => (app.modal = { type: 'history' })}
+    >
+      <span class="hist-icon" aria-hidden="true">{@html ICON_HISTORY}</span>
+      <span class="hist-label">History {@html ICON_CHEVRON}</span>
+    </button>
   </div>
 
   {#if content.isHead}
@@ -482,6 +553,8 @@
         <span>
           {#if mode === 'annotate'}
             <strong>Annotate mode</strong> — swipe over text to select it; hold a heading for its whole section. Scrolling is off.
+          {:else if mode === 'update'}
+            <strong>Update mode</strong>: swipe over text to choose what to replace; a heading selects its own text; lift to edit. Scrolling is off.
           {:else}
             <strong>Delete mode</strong> — swipe over text to choose what to remove; select a heading to remove its whole section; lift to confirm. Scrolling is off.
           {/if}
@@ -489,7 +562,7 @@
         <button type="button" class="mode-done" onclick={() => (mode = 'read')}>Done</button>
       </div>
     {:else}
-      <p class="gesture-hint">Tap <strong>Annotate</strong> to add a note, or <strong>Delete</strong> to remove a passage (a heading removes its whole section) — then swipe over the text.</p>
+      <p class="gesture-hint">Tap <strong>Annotate</strong> to add a note, <strong>Update</strong> to rewrite a passage, or <strong>Delete</strong> to remove one (a heading removes its whole section) — then swipe over the text.</p>
     {/if}
   {/if}
 
@@ -534,5 +607,16 @@
     error={deleteError}
     onconfirm={confirmDelete}
     onclose={closeDelete}
+  />
+{/if}
+
+{#if updateDraft}
+  <UpdateSheet
+    draft={updateDraft}
+    versionId={content.versionId}
+    busy={updating}
+    error={updateError}
+    onsave={confirmUpdate}
+    onclose={closeUpdate}
   />
 {/if}

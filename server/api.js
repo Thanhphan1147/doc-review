@@ -73,6 +73,16 @@ export function createApiRouter(store) {
       .json(result);
   }));
 
+  // An update is reviewer edit: it replaces the selected text in the head
+  // version with the edited text and registers the result as a new version.
+  r.post('/docs/:slug/updates', wrap((req, res) => {
+    const result = store.updateText(req.params.slug, req.body ?? {});
+    res
+      .status(201)
+      .location(`/api/docs/${encodeURIComponent(req.params.slug)}/content?version=${encodeURIComponent(result.version.id)}`)
+      .json(result);
+  }));
+
   // Deliberately tiny: the endpoint agents poll to stop early.
   r.get('/docs/:slug/ready', wrap((req, res) => {
     const body = JSON.stringify(store.getReady(req.params.slug));

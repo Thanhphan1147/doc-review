@@ -140,6 +140,37 @@ export function createTextMap({ titleEl = null, articleEl, content }) {
 
   const BLOCK_SELECTOR = 'p, li, h1, h2, h3, h4, h5, h6, td, th, blockquote, pre, dt, dd, figcaption';
 
+  // Editable text for a selection (Update mode prefill): the selected text
+  // without the synthetic "\\n" separators the offset space puts between text
+  // nodes, so inline formatting does not show up as line breaks in the editor.
+  // Separate blocks are joined with a blank line (list items with one newline).
+  const editText = (start, end) => {
+    const s0 = Math.min(Math.max(start, 0), total);
+    const e0 = Math.min(Math.max(end, 0), total);
+    if (e0 <= s0) return '';
+    const blockOf = (node) => (node.parentElement ? node.parentElement.closest(BLOCK_SELECTOR) : null);
+    let out = '';
+    let prevBlock = null;
+    let started = false;
+    for (const seg of segments) {
+      if (seg.end <= s0) continue;
+      if (seg.start >= e0) break;
+      const a = Math.max(s0, seg.start) - seg.start;
+      const b = Math.min(e0, seg.end) - seg.start;
+      if (b <= a) continue;
+      const blk = blockOf(seg.node);
+      if (started && blk !== prevBlock) {
+        const sameList =
+          prevBlock && blk && prevBlock.tagName === 'LI' && blk.tagName === 'LI' && prevBlock.parentElement === blk.parentElement;
+        out += sameList ? '\n' : '\n\n';
+      }
+      out += seg.node.nodeValue.slice(a, b);
+      prevBlock = blk;
+      started = true;
+    }
+    return out;
+  };
+
   const segmentIndexAt = (offset) => {
     let lo = 0;
     let hi = segments.length - 1;
@@ -181,6 +212,7 @@ export function createTextMap({ titleEl = null, articleEl, content }) {
     boundsById,
     boundsOf,
     headings,
+    editText,
     sectionBounds: (id) => boundsById.get(id) ?? null,
 
     /**

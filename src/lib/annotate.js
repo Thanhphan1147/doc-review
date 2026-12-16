@@ -117,7 +117,7 @@ export class Annotator {
    */
   setMode(on, action = 'annotate') {
     this.mode = Boolean(on);
-    this.action = action === 'delete' ? 'delete' : 'annotate';
+    this.action = action === 'delete' ? 'delete' : action === 'update' ? 'update' : 'annotate';
     if (!this.mode && (this.state === 'selecting' || this.state === 'pending')) this._abort();
   }
 
@@ -258,7 +258,8 @@ export class Annotator {
     this.focus = caret.offset;
     const heading = this._headingAt(caret.node);
     if (heading) {
-      this.sectionMode = true;
+      // Update mode edits the heading's own text (rename), never the section.
+      this.sectionMode = this.action !== 'update';
       this.heading = heading;
     } else {
       this.heading = null;
@@ -366,7 +367,7 @@ export class Annotator {
     }
     if (heading) return snapRange(text, this.anchor, this.focus, heading.start, heading.end);
     let sel = snapRange(text, this.anchor, this.focus, 0, text.length, {
-      keepPunctuation: this.action === 'delete',
+      keepPunctuation: this.action === 'delete' || this.action === 'update',
     });
     if (this.action === 'delete') sel = this._expandToSections(sel);
     return sel;
@@ -434,6 +435,11 @@ export class Annotator {
           end: sel.end,
         })
       : buildAnnotationDraft(this.map.text, { kind: 'range', start: sel.start, end: sel.end });
+    // Update mode edits the visible selection, not the offset space's synthetic
+    // "\\n" separators between text nodes.
+    if (this.action === 'update' && draft.kind === 'range') {
+      draft.quote = this.map.editText(sel.start, sel.end);
+    }
     this.onCommit(draft);
   }
 

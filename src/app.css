@@ -749,8 +749,7 @@ a {
   z-index: 3;
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 16px;
+  gap: 12px;
   margin: 14px calc(var(--gutter) * -1) 0;
   padding: 0 var(--gutter);
   border-bottom: 1px solid transparent;
@@ -761,11 +760,12 @@ a {
   border-bottom-color: var(--border);
 }
 
-.doc-actions {
+.mode-group {
   display: flex;
   align-items: center;
   gap: 4px;
   flex: none;
+  margin-left: auto;
 }
 
 .versions {
@@ -773,6 +773,7 @@ a {
   align-items: center;
   gap: 16px;
   min-width: 0;
+  flex: 1 1 auto;
   overflow-x: auto;
 }
 
@@ -1684,11 +1685,11 @@ a {
 
   .mode-btn {
     min-height: 44px;
-    padding: 0 14px;
+    padding: 0 10px;
     font-size: 14px;
   }
 
-  .doc-actions .text-btn {
+  .doc-meta .text-btn {
     min-height: 44px;
     padding: 6px 6px;
   }
@@ -1734,13 +1735,36 @@ a {
   }
 }
 
-/* History keeps its word on wide screens; on phones it folds to a clock icon so
-   versions, Annotate, Delete and History all fit the sticky row. */
+/* History keeps its word on wide screens; on phones it folds to a clock icon and
+   the three mode buttons drop to a full-width row beneath, so versions,
+   Annotate, Update, Delete and History all fit a 360 px screen. */
 @media (max-width: 560px) {
+  .doc-meta {
+    flex-wrap: wrap;
+    gap: 8px 12px;
+  }
+
+  .versions {
+    order: 1;
+    flex: 1 1 auto;
+  }
+
   .hist-btn {
+    order: 2;
     justify-content: center;
     width: 44px;
     padding: 0;
+  }
+
+  .mode-group {
+    order: 3;
+    flex: 1 0 100%;
+    margin-left: 0;
+  }
+
+  .mode-group .mode-btn {
+    flex: 1 1 0;
+    min-width: 0;
   }
 
   .hist-icon {

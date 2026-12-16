@@ -247,7 +247,7 @@ function isFormatPair(gapBefore, gapAfter) {
  * that starts or ends inside a wrapping run while reaching beyond it is refused
  * (it would leave unbalanced delimiters behind).
  */
-function blockSpan(S, R, a, b) {
+export function blockSpan(S, R, a, b) {
   const { mapR, runs } = alignRuns(S, R);
   const fi = runs.findIndex((r) => r.rEnd > a && r.rStart < b);
   if (fi === -1) throw new DeletionError("That selection can't be located in the markdown.");
