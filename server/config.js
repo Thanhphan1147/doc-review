@@ -10,5 +10,5 @@ export const config = {
   host: process.env.HOST || '0.0.0.0',
   docsDir: path.resolve(process.env.DOCS_DIR || path.join(ROOT, 'docs')),
   dataDir: path.resolve(process.env.DATA_DIR || path.join(ROOT, 'data')),
-  publicDir: path.join(ROOT, 'public'),
+  publicDir: path.join(ROOT, 'dist'),
 };

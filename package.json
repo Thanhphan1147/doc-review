@@ -5,15 +5,23 @@
   "description": "Mobile-first markdown review: read, annotate, versioned updates",
   "type": "module",
   "engines": {
-    "node": ">=20"
+    "node": ">=20.19"
   },
   "scripts": {
+    "dev": "vite",
+    "dev:server": "node --watch server/index.js",
+    "build": "vite build",
+    "prestart": "npm run build",
     "start": "node server/index.js",
-    "dev": "node --watch server/index.js",
     "test": "node --test test/*.test.js"
   },
   "dependencies": {
     "express": "^5.1.0",
     "markdown-it": "^15.1.0"
+  },
+  "devDependencies": {
+    "@sveltejs/vite-plugin-svelte": "^7.3.3",
+    "svelte": "^5.61.1",
+    "vite": "^8.4.4"
   }
 }

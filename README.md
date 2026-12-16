@@ -9,6 +9,11 @@ reason the next run can read.
 extra versions so the version strip, History sheet and read-only view can be
 seen (see [Demo data](#demo-data)).
 
+The UI is a **Svelte 5** single-page app (runes, no SvelteKit) built with
+**Vite**, styled with plain CSS (no Tailwind) from the tokens in
+`src/app.css`; the server is Express 5 + markdown-it, no other runtime
+dependencies.
+
 ## What exists today (step 1)
 
 - **Reader.** Document list with section and word counts and a latest-version
@@ -39,11 +44,21 @@ they need (`data-line`, `data-section`, section source, versions, events).
 
 ## Run locally
 
-Requires Node 20+.
+Requires Node 20.19+ (Vite 8).
 
 ```bash
 npm install
-npm start          # http://localhost:3080
+npm start          # builds the SPA, then serves http://localhost:3080
+```
+
+`npm start` runs the Vite build first (via `prestart`) and then serves
+`http://localhost:3080` from Express, with `/api` on the same origin.
+
+For a dev loop with HMR, run the API and the Vite dev server in two terminals:
+
+```bash
+npm run dev:server   # Express on :3080, restarts on server changes
+npm run dev          # Vite on :5173, proxies /api to :3080
 ```
 
 | Env | Default | Meaning |
@@ -90,16 +105,22 @@ with `404` for unknown doc/version/section/route.
 
 ```
 server/        config.js · markdown.js (render + sections) · store.js (versions, mirrors) · api.js · index.js
-public/        index.html · app.css · js/api.js · js/app.js · fonts/ (IBM Plex Sans + Mono, self-hosted)
+src/           main.js · App.svelte · app.css (plain CSS, design tokens)
+  lib/         api.js · router.js · format.js · icons.js · state.svelte.js
+               DocList.svelte · Reader.svelte · Sidebar.svelte · Topbar.svelte · HistoryList.svelte
+               TocList.svelte · StateBlock.svelte · SkeletonList.svelte · SkeletonReader.svelte · BrandMark.svelte
+public/fonts/  IBM Plex Sans + IBM Plex Mono (self-hosted, copied to dist/ by Vite)
+index.html · vite.config.js
 docs/          three sample markdown files
 test/          markdown.test.js · store.test.js · api.test.js (node --test)
-Dockerfile · docker-compose.yml · .github/workflows/ci.yml
+Dockerfile (multi-stage: Vite build → runtime image) · docker-compose.yml · .github/workflows/ci.yml
 ```
 
 ## Tests
 
 ```bash
-npm test
+npm test           # API tests use a temp stand-in for dist/, so no build is needed
+npm run build      # the client build; CI runs this before the tests
 ```
 
 36 tests on the Node test runner: section extraction (nesting, setext, fences,
@@ -120,8 +141,8 @@ version view have something real to show.
 
 App style dealt by the `taste` skill: **framed-sheet** (light) — tinted frame
 with a white sheet, IBM Plex Sans, IBM Plex Mono for IDs and code only, accent
-`#1b6c80` reserved for the current version and links. Lint: 0 FAIL, 8 WARN
-(7 × mono, the dealt face for ids/code; 1 × shadow, on the dialog). Inspector:
+`#1b6c80` reserved for the current version and links. Lint: 0 FAIL, 9 WARN
+(8 × mono, the dealt face for ids/code; 1 × shadow, on the dialog). Inspector:
 reader 0 FAIL / 0 WARN; document list 0 FAIL / 1 WARN (`hero-void` — the white
 sheet is the library's page surface and three sample documents cannot fill a
 900 px viewport; content spans both columns from the top).

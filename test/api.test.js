@@ -3,18 +3,20 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { createApp } from '../server/index.js';
-
-const PUBLIC_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'public');
 
 function makeServer(docs = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'doc-review-api-'));
   const docsDir = path.join(root, 'docs');
   const dataDir = path.join(root, 'data');
+  // A stand-in for the Vite build output, so API tests don't depend on `npm run build`.
+  const publicDir = path.join(root, 'dist');
   fs.mkdirSync(docsDir, { recursive: true });
+  fs.mkdirSync(publicDir, { recursive: true });
+  fs.writeFileSync(path.join(publicDir, 'index.html'), '<!doctype html><html><body><div id="app"></div></body></html>');
+  fs.writeFileSync(path.join(publicDir, 'app.css'), 'body { margin: 0; }\n');
   for (const [name, body] of Object.entries(docs)) fs.writeFileSync(path.join(docsDir, name), body);
-  const { app, store } = createApp({ docsDir, dataDir, publicDir: PUBLIC_DIR });
+  const { app, store } = createApp({ docsDir, dataDir, publicDir });
   return new Promise((resolve) => {
     const server = app.listen(0, '127.0.0.1', () => {
       const base = `http://127.0.0.1:${server.address().port}`;
@@ -190,7 +192,7 @@ test('client routes serve the single page, assets are served, unknown api paths 
     assert.equal(page.status, 200);
     assert.match(page.headers.get('content-type'), /text\/html/);
     const html = await page.text();
-    assert.match(html, /<div class="app" id="app">/);
+    assert.match(html, /<div id="app"><\/div>/);
 
     const css = await fetch(`${s.base}/app.css`);
     assert.equal(css.status, 200);

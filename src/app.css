@@ -317,6 +317,12 @@ a {
   border-radius: var(--radius-sheet);
 }
 
+/* The sheet is a scroll region focused programmatically on navigation (tabindex="-1");
+   it is not a control, so it carries no focus ring. */
+.sheet:focus-visible {
+  outline: none;
+}
+
 /* ---------- Shared controls ---------- */
 
 .icon-btn {
@@ -1134,27 +1140,6 @@ a {
 }
 
 /* ---------- Toast ---------- */
-
-.toast {
-  position: fixed;
-  left: 50%;
-  bottom: 24px;
-  z-index: 70;
-  transform: translate(-50%, 8px);
-  padding: 8px 14px;
-  border-radius: 8px;
-  background: var(--text);
-  color: #fff;
-  font-size: 13px;
-  opacity: 0;
-  pointer-events: none;
-  transition: opacity 0.18s ease, transform 0.18s ease;
-}
-
-.toast.is-on {
-  opacity: 1;
-  transform: translate(-50%, 0);
-}
 
 .noscript {
   margin: 24px;
