@@ -16,6 +16,20 @@
     draft.kind === 'section' ? `Section · ${draft.label || draft.quote}` : `“${truncate(draft.quote, 160)}”`,
   );
 
+  // A click that is the tail of the gesturing touch can arrive right after the
+  // sheet opens; ignore clicks for its first moments so it cannot close the
+  // sheet or press a button by accident.
+  const GUARD_MS = 350;
+  let openedAt = 0;
+
+  function closeDialog() {
+    if (typeof dialogEl.close === 'function') dialogEl.close();
+    else {
+      dialogEl.removeAttribute('open');
+      onclose();
+    }
+  }
+
   function grow() {
     const el = textareaEl;
     if (!el) return;
@@ -24,7 +38,9 @@
   }
 
   onMount(() => {
-    dialogEl.showModal();
+    openedAt = performance.now();
+    if (typeof dialogEl.showModal === 'function') dialogEl.showModal();
+    else dialogEl.setAttribute('open', '');
     if (!readOnly) {
       textareaEl?.focus();
       grow();
@@ -56,15 +72,21 @@
   aria-labelledby="composer-title"
   style:transform={lift ? `translateY(${-lift}px)` : null}
   onclose={onclose}
+  onclickcapture={(e) => {
+    if (performance.now() - openedAt < GUARD_MS) {
+      e.stopPropagation();
+      e.preventDefault();
+    }
+  }}
   onclick={(e) => {
-    if (e.target === dialogEl && !saving) dialogEl.close();
+    if (e.target === dialogEl && !saving) closeDialog();
   }}
 >
   <div class="modal-head">
     <h2 class="modal-title" id="composer-title">
       {readOnly ? 'Note' : draft.mode === 'edit' ? 'Edit note' : 'New note'}
     </h2>
-    <button type="button" class="icon-btn" aria-label="Close" onclick={() => dialogEl.close()}>{@html ICON_CLOSE}</button>
+    <button type="button" class="icon-btn" aria-label="Close" onclick={() => closeDialog()}>{@html ICON_CLOSE}</button>
   </div>
 
   <form class="composer-body" onsubmit={submit}>
@@ -103,9 +125,9 @@
       {/if}
       <span class="spacer"></span>
       {#if readOnly}
-        <button type="button" class="btn-outline" onclick={() => dialogEl.close()}>Close</button>
+        <button type="button" class="btn-outline" onclick={() => closeDialog()}>Close</button>
       {:else}
-        <button type="button" class="btn-text" onclick={() => dialogEl.close()} disabled={saving}>Cancel</button>
+        <button type="button" class="btn-text" onclick={() => closeDialog()} disabled={saving}>Cancel</button>
         <button type="submit" class="btn-primary" disabled={!canSave}>{saving ? 'Saving…' : 'Save note'}</button>
       {/if}
     </div>

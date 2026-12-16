@@ -1471,6 +1471,27 @@ a {
   transform: translate(-50%, 0);
 }
 
+/* Selection read-out for engines without CSS Custom Highlight painting. */
+.live-chip {
+  position: fixed;
+  left: 50%;
+  bottom: 18px;
+  z-index: 60;
+  max-width: calc(100vw - 28px);
+  margin: 0;
+  padding: 7px 12px;
+  border-radius: 8px;
+  background: var(--text);
+  color: #fff;
+  font-size: 13px;
+  line-height: 1.35;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  transform: translateX(-50%);
+  pointer-events: none;
+}
+
 .noscript {
   margin: 24px;
   font-size: 14px;

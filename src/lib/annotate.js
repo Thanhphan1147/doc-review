@@ -27,12 +27,14 @@ export function highlightsSupported() {
  * with press-drag selecting at once.
  */
 export class Annotator {
-  constructor({ root, map, content, enabled, onCommit }) {
+  constructor({ root, map, content, enabled, onCommit, onLive = null, onError = null }) {
     this.root = root;
     this.map = map;
     this.content = content;
     this.enabled = enabled;
     this.onCommit = onCommit;
+    this.onLive = onLive;
+    this.onError = onError;
     this.mode = false; // annotate mode: a drag selects at once and the reader does not scroll under the finger
     this.sectionsById = new Map(flattenSections(content.sections).map((s) => [s.id, s]));
 
@@ -60,7 +62,18 @@ export class Annotator {
       '_onMouseMove',
       '_onMouseUp',
     ]) {
-      this[name] = this[name].bind(this);
+      // Every handler reports instead of failing silently: a gesture that cannot
+      // run must say why (the reader shows it as a toast).
+      const raw = this[name].bind(this);
+      this[name] = (e) => {
+        try {
+          raw(e);
+        } catch (err) {
+          this._abort();
+          if (typeof console !== 'undefined') console.error('[annotate]', err);
+          if (this.onError) this.onError(err);
+        }
+      };
     }
   }
 
@@ -121,7 +134,7 @@ export class Annotator {
     this.state = 'pending';
     clearTimeout(this.timer);
     this.timer = setTimeout(() => {
-      if (this.state === 'pending' && this.kind === 'touch') this._engage(this.pointer.x, this.pointer.y);
+      if (this.state === 'pending' && this.kind === 'touch') this._engageNear(this.pointer.x, this.pointer.y);
     }, HOLD_MS);
   }
 
@@ -138,10 +151,18 @@ export class Annotator {
     if (this.state === 'pending') {
       const slop = this.mode ? 4 : TOUCH_SLOP;
       if (Math.hypot(t.clientX - this.startX, t.clientY - this.startY) > slop) {
+        clearTimeout(this.timer);
         if (this.mode) {
-          clearTimeout(this.timer);
-          if (this._engage(this.startX, this.startY)) this._moveTo(t.clientX, t.clientY);
-          else this._abort();
+          // Start where the finger began; if that was not on text (a margin, the
+          // mode bar, the gap between blocks), take the first text the finger
+          // reaches instead of dropping the gesture — but do not go looking for
+          // text near the start point, or a swipe from the header would anchor
+          // at whatever heading happens to sit above it.
+          if (this._engage(this.startX, this.startY)) {
+            this._moveTo(t.clientX, t.clientY);
+          } else if (this._engageNear(t.clientX, t.clientY)) {
+            /* anchor placed under the finger; later moves extend from here */
+          }
         } else {
           this._abort();
         }
@@ -156,6 +177,22 @@ export class Annotator {
 
   _onTouchEnd(e) {
     if (this.kind !== 'touch') return;
+    if (this.state === 'pending' && this.mode) {
+      // A flick fast enough to arrive with no touchmove at all still selects.
+      const t = e.changedTouches && e.changedTouches[0];
+      if (
+        t &&
+        Math.hypot(t.clientX - this.startX, t.clientY - this.startY) > 4 &&
+        (this._engage(this.startX, this.startY) || this._engage(t.clientX, t.clientY))
+      ) {
+        this._moveTo(t.clientX, t.clientY);
+        if (this.state === 'selecting') {
+          if (e.cancelable) e.preventDefault();
+          this._finish();
+          return;
+        }
+      }
+    }
     if (this.state === 'selecting') {
       if (e.cancelable) e.preventDefault();
       this._finish();
@@ -178,7 +215,7 @@ export class Annotator {
     this.state = 'pending';
     clearTimeout(this.timer);
     this.timer = setTimeout(() => {
-      if (this.state === 'pending' && this.kind === 'mouse') this._engage(this.pointer.x, this.pointer.y);
+      if (this.state === 'pending' && this.kind === 'mouse') this._engageNear(this.pointer.x, this.pointer.y);
     }, HOLD_MS);
   }
 
@@ -188,7 +225,7 @@ export class Annotator {
     if (this.state === 'pending') {
       if (Math.hypot(e.clientX - this.startX, e.clientY - this.startY) > MOUSE_DRAG) {
         clearTimeout(this.timer);
-        if (this._engage(this.startX, this.startY)) this._moveTo(e.clientX, e.clientY);
+        if (this._engageNear(this.startX, this.startY)) this._moveTo(e.clientX, e.clientY);
       }
       return;
     }
@@ -203,12 +240,10 @@ export class Annotator {
 
   /* ---------- selection ---------- */
 
+  /** Put the anchor at (x, y). Returns false (and leaves the gesture pending) when the point is not on text. */
   _engage(x, y) {
     const caret = this.map.caretAt(x, y, this.root);
-    if (!caret) {
-      this._abort();
-      return false;
-    }
+    if (!caret) return false;
     clearTimeout(this.timer);
     this.state = 'selecting';
     this.anchor = caret.offset;
@@ -226,6 +261,17 @@ export class Annotator {
     this._startAutoScroll();
     if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') navigator.vibrate(8);
     return true;
+  }
+
+  /**
+   * Fingers are imprecise and text sits inside margins, so a point that lands
+   * just off a line still finds it by probing a little up and down first.
+   */
+  _engageNear(x, y) {
+    for (const dy of [0, 8, -8, 16, -16, 24, -24]) {
+      if (this._engage(x, y + dy)) return true;
+    }
+    return false;
   }
 
   _headingAt(node) {
@@ -289,21 +335,45 @@ export class Annotator {
   }
 
   _setLive(name, range) {
-    if (!highlightsSupported()) return;
-    for (const n of LIVE_NAMES) if (n !== name) CSS.highlights.delete(n);
-    if (!range) {
-      CSS.highlights.delete(name);
+    if (highlightsSupported()) {
+      for (const n of LIVE_NAMES) if (n !== name) CSS.highlights.delete(n);
+      if (!range) {
+        CSS.highlights.delete(name);
+        this.live = null;
+      } else {
+        CSS.highlights.set(name, new Highlight(range));
+        this.live = name;
+      }
+    } else if (!range) {
       this.live = null;
+    }
+    this._emitLive();
+  }
+
+  /** Tells the reader what is selected right now (used where highlights cannot paint). */
+  _emitLive() {
+    if (!this.onLive) return;
+    if (this.state !== 'selecting') {
+      this.onLive(null);
       return;
     }
-    CSS.highlights.set(name, new Highlight(range));
-    this.live = name;
+    const sel = this._selection();
+    if (!sel || sel.end <= sel.start) {
+      this.onLive(null);
+      return;
+    }
+    this.onLive({
+      kind: this.sectionMode ? 'section' : 'range',
+      text: this.map.text.slice(sel.start, sel.end),
+      sectionTitle: this.sectionMode && this.heading ? this.heading.title : null,
+    });
   }
 
   /** Clear the transient selection highlight (called when the composer closes). */
   clearLive() {
     if (highlightsSupported()) for (const n of LIVE_NAMES) CSS.highlights.delete(n);
     this.live = null;
+    if (this.onLive) this.onLive(null);
   }
 
   _finish() {

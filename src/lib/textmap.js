@@ -61,6 +61,10 @@ export function createTextMap({ titleEl = null, articleEl, content }) {
     while ((n = walker.nextNode())) {
       const value = n.nodeValue;
       if (!value) continue;
+      // Every text node boundary is a hard break in the offset space: a heading
+      // that ends in "notes" and a paragraph that starts "The review…" must
+      // never read as one word ("notesThe") to word snapping or quotes.
+      if (segments.length) text += '\n';
       const seg = { node: n, start: text.length, end: text.length + value.length };
       segments.push(seg);
       byNode.set(n, seg);
@@ -115,6 +119,8 @@ export function createTextMap({ titleEl = null, articleEl, content }) {
     if (first) boundsById.set(section.id, { start: first.start, end: last.end });
   }
 
+  const BLOCK_SELECTOR = 'p, li, h1, h2, h3, h4, h5, h6, td, th, blockquote, pre, dt, dd, figcaption';
+
   const segmentAt = (offset) => {
     let lo = 0;
     let hi = segments.length - 1;
@@ -155,8 +161,8 @@ export function createTextMap({ titleEl = null, articleEl, content }) {
       const e = segmentForEnd(e0);
       const range = document.createRange();
       try {
-        range.setStart(s.node, s0 - s.start);
-        range.setEnd(e.node, e0 - e.start);
+        range.setStart(s.node, Math.min(Math.max(s0 - s.start, 0), s.node.nodeValue.length));
+        range.setEnd(e.node, Math.min(Math.max(e0 - e.start, 0), e.node.nodeValue.length));
       } catch {
         return null;
       }
@@ -165,29 +171,110 @@ export function createTextMap({ titleEl = null, articleEl, content }) {
 
     /** Caret at a viewport point (x, y) resolved to a document text offset. */
     caretAt(x, y, rootEl) {
-      let node = null;
-      let offset = 0;
-      if (typeof document.caretPositionFromPoint === 'function') {
-        const pos = document.caretPositionFromPoint(x, y);
-        if (!pos) return null;
-        node = pos.offsetNode;
-        offset = pos.offset;
-      } else if (typeof document.caretRangeFromPoint === 'function') {
-        const r = document.caretRangeFromPoint(x, y);
-        if (!r) return null;
-        node = r.startContainer;
-        offset = r.startOffset;
-      } else {
-        return null;
-      }
-      if (!node) return null;
-      const el = node.nodeType === 3 ? node.parentElement : node;
-      if (!el || !rootEl.contains(el)) return null;
-      const n = normalizeCaret(node, offset);
-      if (!n) return null;
-      const seg = byNode.get(n.node);
-      if (!seg) return null;
-      return { node: n.node, offset: seg.start + n.offset };
+      return caretAtFromCaretApi(x, y, rootEl) ?? caretAtFromGeometry(x, y, rootEl);
     },
   };
+
+  function mapped(node, offset) {
+    const n = normalizeCaret(node, offset);
+    if (!n) return null;
+    const seg = byNode.get(n.node);
+    if (!seg) return null;
+    return { node: n.node, offset: seg.start + n.offset };
+  }
+
+  function caretAtFromCaretApi(x, y, rootEl) {
+    let node = null;
+    let offset = 0;
+    if (typeof document.caretPositionFromPoint === 'function') {
+      const pos = document.caretPositionFromPoint(x, y);
+      if (!pos) return null;
+      node = pos.offsetNode;
+      offset = pos.offset;
+    } else if (typeof document.caretRangeFromPoint === 'function') {
+      const r = document.caretRangeFromPoint(x, y);
+      if (!r) return null;
+      node = r.startContainer;
+      offset = r.startOffset;
+    } else {
+      return null;
+    }
+    if (!node) return null;
+    const el = node.nodeType === 3 ? node.parentElement : node;
+    if (!el || !rootEl.contains(el)) return null;
+    return mapped(node, offset);
+  }
+
+  /**
+   * Geometry-only caret: the block under the point, its line boxes, then a
+   * binary search for the character nearest x. Needs no caret-from-point API,
+   * so a swipe still finds text on browsers where that API is missing or
+   * refuses to resolve into unselectable (user-select: none) text.
+   */
+  function caretAtFromGeometry(x, y, rootEl) {
+    let el = typeof document.elementFromPoint === 'function' ? document.elementFromPoint(x, y) : null;
+    if (!el || !rootEl.contains(el)) return null;
+    let block = el.closest ? el.closest(BLOCK_SELECTOR) : null;
+    let segs = [];
+    while (block && rootEl.contains(block)) {
+      segs = segments.filter((s) => block.contains(s.node));
+      if (segs.length) break;
+      block = block.parentElement ? block.parentElement.closest(BLOCK_SELECTOR) : null;
+    }
+    if (!block || !segs.length) return null;
+
+    // The line box (per segment) nearest to the point wins.
+    let best = null;
+    for (const s of segs) {
+      const r = document.createRange();
+      r.setStart(s.node, 0);
+      r.setEnd(s.node, s.node.nodeValue.length);
+      for (const box of r.getClientRects()) {
+        if (box.width <= 0) continue;
+        const d = y < box.top ? box.top - y : y > box.bottom ? y - box.bottom : 0;
+        if (!best || d < best.d) best = { seg: s, box, d };
+      }
+    }
+    if (!best || best.d > 48) return null;
+
+    const { seg, box } = best;
+    const len = seg.node.nodeValue.length;
+    const charRect = (i) => {
+      const r = document.createRange();
+      r.setStart(seg.node, i);
+      r.setEnd(seg.node, Math.min(i + 1, len));
+      return r.getBoundingClientRect();
+    };
+    const cy = (rc) => (rc.top + rc.bottom) / 2;
+    const cx = (rc) => (rc.left + rc.right) / 2;
+    const lineCy = cy(box);
+    const tol = Math.max(box.height, 8) / 2;
+
+    // Smallest index in [0, len] where pred holds (binary search; chars run in
+    // visual order, so lines ascend with the index).
+    const first = (pred) => {
+      let lo = 0;
+      let hi = len;
+      while (lo < hi) {
+        const mid = (lo + hi) >> 1;
+        if (pred(mid)) hi = mid;
+        else lo = mid + 1;
+      }
+      return lo;
+    };
+
+    const a = first((i) => cy(charRect(i)) >= lineCy - tol);
+    const b = first((i) => cy(charRect(i)) > lineCy + tol);
+    if (a >= b) return null;
+
+    let lo = a;
+    let hi = b;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (cx(charRect(mid)) < x) lo = mid + 1;
+      else hi = mid;
+    }
+    const n = Math.min(Math.max(lo, a), b);
+    return { node: seg.node, offset: seg.start + n };
+  }
 }

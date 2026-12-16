@@ -23,7 +23,7 @@ dependencies.
 - **Annotate mode** (below): an explicit **Annotate / Done** toggle in the reader, swipe-to-select
   while scrolling is off, whole-section notes from a heading, a bottom-sheet composer, saved
   highlights in two colours, tap a highlight to edit or delete, a copy button on every section.
-- **Build version.** The app's version and short commit (`v0.2.0 · 407754b`) sit at the bottom of
+- **Build version.** The app's version and short commit (`v0.2.1 · 38292aa`) sit at the bottom of
   the screen — pinned to the bottom of the sidebar on wide screens, at the end of the page on
   phones and tablets — so a deployed demo can be told apart at a glance. Vite bakes it in from
   `package.json` and `git rev-parse --short HEAD` (or the `VITE_COMMIT_SHA` / `COMMIT_SHA` build
@@ -62,6 +62,13 @@ versions and rollback, rejection events, the diff view — that is step 3.
   at both ends; holding still without dragging picks the word under the finger; dragging near the
   top or bottom of the sheet auto-scrolls, so a selection can run past the screen. (With a mouse,
   press-drag selects at once; a plain click does nothing.)
+- **A swipe is never dropped silently.** If the finger starts off text (the header, the mode bar,
+  a margin, the gap between blocks), the anchor lands on the first text it reaches; probes 8–24 px
+  up/down cover line gaps; a one-move flick still commits; and if the browser's caret-from-point
+  API is missing or will not resolve into `user-select: none` text, a geometry fallback (the block
+  under the point → its line boxes → a binary search for the nearest character) finds the caret
+  instead. Anything that still throws inside a gesture is reported as an "Annotate failed: …" toast
+  rather than doing nothing.
 - **Press and hold on a heading** selects the whole section — the heading and everything under it
   — and paints it amber; a drag that begins in a heading selects inside that heading only and
   stops at the end of the heading line.
@@ -71,10 +78,14 @@ versions and rollback, rejection events, the diff view — that is step 3.
   Chrome resizes the layout viewport (`interactive-widget=resizes-content`).
   Cancel or Escape leaves nothing behind; Save writes the note through the API.
   The mode stays on after saving so several passages can be marked in a row.
+  Clicks in the sheet's first 350 ms are ignored, so the closing click of the
+  gesturing touch cannot dismiss the sheet or press a button by accident.
 - **Marks.** Range notes paint in the accent tint (`--mark-text`), section
   notes in amber (`--mark-heading`), through the CSS Custom Highlight API, so
   the article DOM is never wrapped or mutated. Highlights are rebuilt from the
-  API after a reload.
+  API after a reload. Where that API is unavailable, a small dark chip at the
+  bottom names the live selection instead; where `<dialog>.showModal` is
+  missing, the sheet falls back to a plain open dialog.
 - **Tap a highlight** to reopen its note: edit the text, delete it, or (on an
   earlier version) read it. Notes belong to the version they were written on;
   only the head version accepts new ones.
@@ -151,10 +162,12 @@ COMMIT_SHA=$(git rev-parse --short HEAD) docker compose up -d --build     # http
 
 An annotation is
 `{id, versionId, kind: "range"|"section", sectionId, start, end, quote, prefix, suffix, comment, status, createdAt, updatedAt}`.
-`start`/`end` are character offsets into the document's rendered text (the
-title heading's text, then the article body) for the version it was written
-on; range notes also carry `quote` and 32 characters of `prefix`/`suffix`
-context, section notes carry the `sectionId` and quote the heading title.
+`start`/`end` are character offsets into the document's rendered text for the
+version it was written on: the title heading's text, then the article body,
+with a newline between every pair of text nodes so a heading and the paragraph
+under it can never read as one word. Range notes also carry `quote` and 32
+characters of `prefix`/`suffix` context, section notes carry the `sectionId`
+and quote the heading title.
 
 Write rules: a note can only be added to the head version (`409
 version_not_head`), and edited or deleted only while its version is still head

@@ -5,7 +5,7 @@
   import { handleNav } from './router.js';
   import { ICON_CHEVRON, ICON_COPY } from './icons.js';
   import { createTextMap } from './textmap.js';
-  import { Annotator } from './annotate.js';
+  import { Annotator, highlightsSupported } from './annotate.js';
   import { applyHighlights, clearAnnotationHighlights } from './highlights.js';
   import { toast } from './toast.svelte.js';
   import { VERSION_LABEL } from './version.js';
@@ -21,6 +21,7 @@
   let engine = null;
 
   let annotateMode = $state(false);
+  let liveInfo = $state(null);
   let composer = $state(null);
   let saving = $state(false);
   let saveError = $state(null);
@@ -29,6 +30,13 @@
   const ts = $derived(content.titleSection);
   const allSections = $derived(flattenSections(content.sections));
   const tocItems = $derived(allSections.filter((s) => !s.isTitle));
+  // Where CSS Custom Highlight painting is unavailable, say what is selected instead.
+  const liveChip = $derived.by(() => {
+    if (!liveInfo || highlightsSupported()) return null;
+    return liveInfo.kind === 'section'
+      ? `Section · ${liveInfo.sectionTitle ?? ''}`
+      : `“${truncate(liveInfo.text, 140)}”`;
+  });
 
   function sectionPath(id) {
     const s = allSections.find((x) => x.id === id);
@@ -47,6 +55,12 @@
       content,
       enabled: content.isHead,
       onCommit: (draft) => openNew(draft),
+      onLive: (info) => {
+        liveInfo = info;
+      },
+      onError: (err) => {
+        toast(`Annotate failed: ${err && err.message ? err.message : err}`);
+      },
     });
     inst.attach();
     engine = inst;
@@ -335,6 +349,10 @@
   </div>
   <p class="page-version" title="Build version">{VERSION_LABEL}</p>
 </div>
+
+{#if liveChip}
+  <p class="live-chip" role="status" aria-live="polite">{liveChip}</p>
+{/if}
 
 {#if composer}
   <Composer
