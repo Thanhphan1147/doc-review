@@ -119,6 +119,25 @@ export function createTextMap({ titleEl = null, articleEl, content }) {
     if (first) boundsById.set(section.id, { start: first.start, end: last.end });
   }
 
+  // Every heading block with the section it opens. Delete mode expands a
+  // selection that touches a heading to the whole section.
+  const headings = [];
+  for (const section of flattenSections(content.sections)) {
+    if (section.isTitle) continue;
+    const own = blocks.find((b) => b.start != null && b.startLine === section.startLine);
+    const span = boundsById.get(section.id);
+    if (!own || !span) continue;
+    headings.push({
+      sectionId: section.id,
+      title: section.title,
+      path: section.path,
+      start: own.start,
+      end: own.end,
+      sectionStart: span.start,
+      sectionEnd: span.end,
+    });
+  }
+
   const BLOCK_SELECTOR = 'p, li, h1, h2, h3, h4, h5, h6, td, th, blockquote, pre, dt, dd, figcaption';
 
   const segmentIndexAt = (offset) => {
@@ -161,6 +180,7 @@ export function createTextMap({ titleEl = null, articleEl, content }) {
     segments,
     boundsById,
     boundsOf,
+    headings,
     sectionBounds: (id) => boundsById.get(id) ?? null,
 
     /**

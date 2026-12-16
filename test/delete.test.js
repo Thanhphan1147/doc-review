@@ -124,6 +124,24 @@ test('deletes a heading section (heading + child blocks) in one go', () => {
   assert.equal(out.markdown, '# T\n\n## Two\n\nSecond.\n');
 });
 
+test('deleting a heading removes its whole section, even from a partial heading selection', () => {
+  const md = '# T\n\n## One\n\nFirst section text.\n\n### Child\n\nChild text.\n\n## Two\n\nSecond.\n';
+  assert.equal(del(md, 'One').markdown, '# T\n\n## Two\n\nSecond.\n');
+  assert.equal(del(md, 'On').markdown, '# T\n\n## Two\n\nSecond.\n');
+});
+
+test('deleting a setext heading removes its whole section', () => {
+  const md = '# T\n\nVersioning\n----------\n\nVersions here.\n\n## After\n\nKeep.\n';
+  assert.equal(del(md, 'Versioning').markdown, '# T\n\n## After\n\nKeep.\n');
+});
+
+test('a partial selection that leaves only punctuation drops the block (no leftover ".")', () => {
+  const md = '# T\n\nAlpha beta.\n\nNext.\n';
+  // Selecting "Alpha beta" without its period leaves "." in the source.
+  assert.equal(del(md, 'Alpha beta').markdown, '# T\n\nNext.\n');
+  assert.equal(del(md, 'Alpha beta.').markdown, '# T\n\nNext.\n');
+});
+
 test('partial first + whole middle + partial last block', () => {
   const md = '# T\n\nIntro one.\n\nDrop this whole paragraph.\n\nOutro tail.\n';
   const out = applyDeletion(md, { start: spanOf(md, 'one.').start, end: spanOf(md, 'Outro').end });

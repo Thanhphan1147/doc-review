@@ -41,6 +41,7 @@ export class Annotator {
     this.onLive = onLive;
     this.onError = onError;
     this.mode = false; // annotate mode: a drag selects at once and the reader does not scroll under the finger
+    this.action = 'annotate'; // 'annotate' | 'delete' — delete expands headings to their whole section
     this.sectionsById = new Map(flattenSections(content.sections).map((s) => [s.id, s]));
 
     this.state = 'idle'; // idle | pending | selecting
@@ -111,9 +112,12 @@ export class Annotator {
   /**
    * Switch the annotate mode on or off. Off, the reader scrolls and taps only
    * open existing notes. On, swipes select immediately and scrolling waits.
+   * `action` ('annotate' | 'delete') changes how a selection behaves: delete
+   * keeps heading clicks at the whole section and keeps edge punctuation.
    */
-  setMode(on) {
+  setMode(on, action = 'annotate') {
     this.mode = Boolean(on);
+    this.action = action === 'delete' ? 'delete' : 'annotate';
     if (!this.mode && (this.state === 'selecting' || this.state === 'pending')) this._abort();
   }
 
@@ -313,6 +317,12 @@ export class Annotator {
   _applyCaret(offset) {
     if (this.state !== 'selecting') return;
     if (this.heading) {
+      if (this.action === 'delete') {
+        // In delete mode a heading is always its whole section, drag or not.
+        this.sectionMode = true;
+        this._updateLive();
+        return;
+      }
       // A drag that began on a heading selects inside the heading and stops at its end.
       this.sectionMode = false;
       const { start, end } = this.heading;
@@ -324,12 +334,42 @@ export class Annotator {
     this._updateLive();
   }
 
+  /** In delete mode, any heading a selection touches pulls in its whole section. */
+  _expandToSections(sel) {
+    const headings = this.map.headings || [];
+    let { start, end } = sel;
+    let hit = null;
+    let changed = true;
+    while (changed) {
+      changed = false;
+      for (const h of headings) {
+        if (h.end <= start || h.start >= end) continue;
+        if (!hit) hit = h;
+        if (h.sectionStart < start) {
+          start = h.sectionStart;
+          changed = true;
+        }
+        if (h.sectionEnd > end) {
+          end = h.sectionEnd;
+          changed = true;
+        }
+      }
+    }
+    return hit ? { start, end, section: hit } : sel;
+  }
+
   _selection() {
     const text = this.map.text;
     const heading = this.heading;
-    if (this.sectionMode && heading) return { start: heading.sectionStart, end: heading.sectionEnd };
+    if (heading && (this.sectionMode || this.action === 'delete')) {
+      return { start: heading.sectionStart, end: heading.sectionEnd, section: heading };
+    }
     if (heading) return snapRange(text, this.anchor, this.focus, heading.start, heading.end);
-    return snapRange(text, this.anchor, this.focus, 0, text.length);
+    let sel = snapRange(text, this.anchor, this.focus, 0, text.length, {
+      keepPunctuation: this.action === 'delete',
+    });
+    if (this.action === 'delete') sel = this._expandToSections(sel);
+    return sel;
   }
 
   /** What the finger is covering right now: the raw span, so the preview tracks every move. */
@@ -384,16 +424,16 @@ export class Annotator {
       this.clearLive();
       return;
     }
-    const draft =
-      sectionMode && heading
-        ? buildAnnotationDraft(this.map.text, {
-            kind: 'section',
-            sectionId: heading.sectionId,
-            sectionTitle: heading.title,
-            start: sel.start,
-            end: sel.end,
-          })
-        : buildAnnotationDraft(this.map.text, { kind: 'range', start: sel.start, end: sel.end });
+    const section = sel.section || (sectionMode && heading ? heading : null);
+    const draft = section
+      ? buildAnnotationDraft(this.map.text, {
+          kind: 'section',
+          sectionId: section.sectionId,
+          sectionTitle: section.title,
+          start: sel.start,
+          end: sel.end,
+        })
+      : buildAnnotationDraft(this.map.text, { kind: 'range', start: sel.start, end: sel.end });
     this.onCommit(draft);
   }
 

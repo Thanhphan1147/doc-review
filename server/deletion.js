@@ -1,5 +1,5 @@
 import { decodeHTML } from 'entities';
-import { renderMarkdown } from './markdown.js';
+import { renderMarkdown, flattenSections } from './markdown.js';
 
 /** A selection the server cannot turn into a clean markdown edit. */
 export class DeletionError extends Error {}
@@ -105,7 +105,15 @@ export function textLayout(markdown) {
     }
   }
 
-  return { title, article, base, blocks, total: base + article.length };
+  // Section roots keyed by the heading's first source line: deleting a heading
+  // removes the whole section, so the line range of each heading is needed.
+  const headings = new Map();
+  for (const s of flattenSections(parsed.sections)) {
+    if (s.isTitle) continue;
+    headings.set(s.startLine, s);
+  }
+
+  return { title, article, base, blocks, headings, total: base + article.length };
 }
 
 /** LCS matches (pairs of indexes, ascending) between two strings, linear memory. */
@@ -289,6 +297,15 @@ function blockSpan(S, R, a, b) {
   return { start: s0, end: s1 };
 }
 
+/** Does a block still hold words or numbers, or only leftover punctuation/markers? */
+function hasContent(text) {
+  for (const line of text.split('\n')) {
+    const stripped = line.replace(/^\s*(?:[-*+]|\d+[.)]|>)\s*/, '');
+    if (/[\p{L}\p{N}]/u.test(stripped)) return true;
+  }
+  return false;
+}
+
 /** Drop list/quote markers a partial edit left empty and trim stray edge whitespace. */
 function tidyEditedBlock(text) {
   const out = [];
@@ -328,7 +345,7 @@ function tidySeam(lines, at) {
  */
 export function applyDeletion(markdown, { start, end }) {
   const src = String(markdown).replace(/\r\n?/g, '\n');
-  const { title, article, base, blocks } = textLayout(src);
+  const { title, article, base, blocks, headings } = textLayout(src);
   if (!Number.isInteger(start) || !Number.isInteger(end)) {
     throw new DeletionError('A deletion needs integer start and end offsets.');
   }
@@ -346,9 +363,28 @@ export function applyDeletion(markdown, { start, end }) {
   const touched = blocks.filter((bl) => bl.end > a && bl.start < b);
   if (!touched.length) throw new DeletionError('The selection is not in the document text.');
 
+  // Deleting a section heading deletes the whole section it opens (heading plus
+  // everything under it, sub-headings included), even when only part of the
+  // heading text was in the selection.
+  const expanded = [];
+  for (const bl of touched) {
+    const sec = headings.get(bl.startLine);
+    if (sec) expanded.push(sec);
+  }
+  const inExpanded = (bl) => expanded.some((sec) => bl.startLine >= sec.startLine && bl.startLine < sec.endLine);
+  const targets = blocks.filter((bl) => (bl.end > a && bl.start < b) || inExpanded(bl));
+
   const lines = src.split('\n');
   const edits = [];
-  for (const bl of touched) {
+  for (const bl of targets) {
+    if (inExpanded(bl)) {
+      let startLine = bl.startLine;
+      let endLine = bl.endLine;
+      while (endLine > startLine + 1 && lines[endLine - 1].trim() === '') endLine--;
+      while (startLine + 1 < endLine && lines[startLine].trim() === '') startLine++;
+      edits.push({ startLine, endLine });
+      continue;
+    }
     // A block's map can carry its trailing blank lines (lists do): leave those
     // in place so a partial edit does not glue the block to what follows.
     let startLine = bl.startLine;
@@ -377,7 +413,9 @@ export function applyDeletion(markdown, { start, end }) {
     const space = (ch) => ch === ' ' || ch === '\t';
     if (s0 > 0 && s1 < S.length && space(S[s0 - 1]) && space(S[s1])) s1 += 1;
     const next = tidyEditedBlock(S.slice(0, s0) + S.slice(s1));
-    if (!next.trim()) edits.push({ startLine, endLine });
+    // A partial edit that leaves only punctuation or markers behind (".") is
+    // not worth keeping: drop the block like a fully covered one.
+    if (!next.trim() || !hasContent(next)) edits.push({ startLine, endLine });
     else edits.push({ startLine, endLine, text: next });
   }
   if (!edits.length) throw new DeletionError('The selection removed nothing.');

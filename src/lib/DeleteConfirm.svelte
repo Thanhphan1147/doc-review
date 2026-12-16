@@ -64,7 +64,11 @@
       <span class="composer-ref-text">{refText}</span>
     </div>
     <p class="delete-note">
-      This removes it and registers the next version as current. Notes on {versionId} stay with that version.
+      {#if isSection}
+        This deletes the heading and everything under it — sub-sections included — and registers the next version as current. Notes on {versionId} stay with that version.
+      {:else}
+        This removes the selected text and registers the next version as current. Notes on {versionId} stay with that version.
+      {/if}
     </p>
 
     {#if error}

@@ -76,7 +76,7 @@
   // reader stops scrolling under it.
   $effect(() => {
     const on = mode !== 'read';
-    engine?.setMode(on);
+    engine?.setMode(on, mode);
   });
 
   // The version / Annotate / History row sticks to the top of the sheet while
@@ -483,13 +483,13 @@
           {#if mode === 'annotate'}
             <strong>Annotate mode</strong> — swipe over text to select it; hold a heading for its whole section. Scrolling is off.
           {:else}
-            <strong>Delete mode</strong> — swipe over text to choose what to remove; lift to confirm. Scrolling is off.
+            <strong>Delete mode</strong> — swipe over text to choose what to remove; select a heading to remove its whole section; lift to confirm. Scrolling is off.
           {/if}
         </span>
         <button type="button" class="mode-done" onclick={() => (mode = 'read')}>Done</button>
       </div>
     {:else}
-      <p class="gesture-hint">Tap <strong>Annotate</strong> to add a note, or <strong>Delete</strong> to remove a passage — then swipe over the text.</p>
+      <p class="gesture-hint">Tap <strong>Annotate</strong> to add a note, or <strong>Delete</strong> to remove a passage (a heading removes its whole section) — then swipe over the text.</p>
     {/if}
   {/if}
 

@@ -25,7 +25,7 @@ dependencies.
   while scrolling is off, whole-section selections from a heading, a bottom-sheet composer for
   notes or a confirmation sheet for deletions, saved highlights in two colours, tap a highlight to
   edit or delete, a copy button on every section.
-- **Build version.** The app's version and short commit (`v0.3.0 · <short commit>`) sit at the bottom of
+- **Build version.** The app's version and short commit (`v0.3.1 · <short commit>`) sit at the bottom of
   the screen — pinned to the bottom of the sidebar on wide screens, at the end of the page on
   phones and tablets — so a deployed demo can be told apart at a glance. Vite bakes it in from
   `package.json` and `git rev-parse --short HEAD` (or the `VITE_COMMIT_SHA` / `COMMIT_SHA` build
@@ -79,9 +79,16 @@ rollback, rejection events, the diff view — that is the hand-off step.
   under the point → its line boxes → a binary search for the nearest character) finds the caret
   instead. Anything that still throws inside a gesture is reported as a "Selection failed: …" toast
   rather than doing nothing.
-- **Press and hold on a heading** selects the whole section — the heading and everything under it
-  — and paints it amber (annotate) or red (delete); a drag that begins in a heading selects inside
-  that heading only and stops at the end of the heading line.
+- **A heading is a section.** Press and hold on a heading selects the whole section — the heading
+  and everything under it — and paints it amber (annotate) or red (delete). In Annotate mode a
+  drag that begins in a heading selects inside that heading only and stops at the end of the
+  heading line. In Delete mode a heading is always its whole section: touching, swiping or
+  dragging anywhere on a heading selects the section (live preview included), any selection that
+  touches a heading pulls in its whole section, and the server does the same for any API
+  selection that overlaps a heading block — so deleting a section heading always deletes the
+  heading plus everything under it, sub-headings included. The confirm sheet says so: its title
+  is **Delete this section?**, the reference reads `Section · path`, and the note line says the
+  heading and everything under it (sub-sections included) will be deleted.
 - **Lifting the finger** opens the note sheet: the quoted passage (or
   `Section · path` for a section note) and a textarea, focused so the keyboard
   opens; the sheet lifts above the keyboard on iOS via `visualViewport` and
@@ -92,8 +99,11 @@ rollback, rejection events, the diff view — that is the hand-off step.
   gesturing touch cannot dismiss the sheet or press a button by accident.
 - **Delete mode.** The same gestures select, but the live preview is tinted red and lifting the
   finger opens a confirmation sheet instead of the composer: the quoted passage (or
-  `Section · path`) with a red swatch, a line saying which version keeps its notes, focus on
-  **Cancel**, and a red **Delete**. Confirming calls `POST /api/docs/:slug/deletions` with the head
+  `Section · path`) with a red swatch, a line saying what will go and which version keeps its
+  notes, focus on **Cancel**, and a red **Delete**. Delete-mode selections keep the punctuation
+  the finger covered (a sentence-ending `.` is part of the selection, not trimmed off), and a
+  partial edit that leaves only punctuation behind drops the block instead of leaving a stray
+  `.` in the document. Confirming calls `POST /api/docs/:slug/deletions` with the head
   version and the selection's offsets; the server removes that text from the markdown, registers
   the next version and returns it; the reader swaps the new head in place (same scroll position),
   ends delete mode, and toasts `Deleted — vN is current`. The version strip and History gain the
@@ -212,11 +222,14 @@ markdown with the same pipeline the page uses, rebuilds the same offset space
 from the rendered text nodes (title first, `"\n"` between text nodes), cuts the
 selection back into markdown source through a character alignment between each
 touched block's source and its rendered text, and returns the new markdown.
-Blocks the selection covers entirely lose their source lines; partial
-selections edit inside the block: whole formatting wrappers (`**…**`, `` `…` ``,
-`[text](url)`) around a fully selected run come along, list/quote markers left
-empty lose their line, and one space goes with a word deleted between two
-spaces. Refusals are `422 cannot_delete` with a message: a selection on the
+Blocks the selection covers entirely lose their source lines; a selection that
+touches a heading block is expanded to that heading's whole section (heading,
+body and sub-sections) before editing; partial selections edit inside the
+block: whole formatting wrappers (`**…**`, `` `…` ``, `[text](url)`) around a
+fully selected run come along, list/quote markers left empty lose their line,
+a partial edit that leaves only punctuation/markers drops the block, and one
+space goes with a word deleted between two spaces. Refusals are `422
+cannot_delete` with a message: a selection on the
 title, a selection that starts or ends inside formatted text while reaching
 beyond it, a selection that cannot be located, or one that would empty the
 document. On success the new version's note is `Deleted: “<quote>”` (80 chars
@@ -249,7 +262,7 @@ npm test           # API tests use a temp stand-in for dist/, so no build is nee
 npm run build      # the client build; CI runs this before the tests
 ```
 
-80 tests on the Node test runner: section extraction (nesting, setext, fences,
+85 tests on the Node test runner: section extraction (nesting, setext, fences,
 front matter, duplicates, sources), the version store (import, register,
 conflicts, mirrors, re-init warnings, recent versions, annotations and their
 head-version lock), the HTTP API (shapes, 404/409/400 codes, ETag/304, SPA

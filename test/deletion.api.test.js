@@ -185,6 +185,26 @@ test('a deletion cannot empty the document', async () => {
   }
 });
 
+test('deleting a heading removes its whole section through the API', async () => {
+  const doc = `# Notes\n\n## Plan\n\nKeep this paragraph.\n\n### Child\n\nChild paragraph stays in the section.\n\n## Next\n\nUnrelated.\n`;
+  const s = await makeServer({ 'notes.md': doc });
+  try {
+    // Only the heading text "Plan" is selected; the whole section must go.
+    const span = spanOf(doc, 'Plan');
+    const { res, json } = await postDeletion(s, { versionId: 'v1', start: span.start, end: span.end }, 'notes');
+    assert.equal(res.status, 201);
+    assert.equal(json.version.id, 'v2');
+    const head = await fetch(`${s.base}/api/docs/notes/content`).then((r) => r.json());
+    assert.doesNotMatch(head.markdown, /## Plan/);
+    assert.doesNotMatch(head.markdown, /Keep this paragraph/);
+    assert.doesNotMatch(head.markdown, /### Child/);
+    assert.doesNotMatch(head.markdown, /Child paragraph/);
+    assert.match(head.markdown, /## Next\n\nUnrelated\./);
+  } finally {
+    await s.close();
+  }
+});
+
 test('notes on the previous version stay with it and lock after a deletion', async () => {
   const s = await makeServer({ 'quarter-notes.md': DOC });
   try {
