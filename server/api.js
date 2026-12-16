@@ -1,0 +1,88 @@
+import crypto from 'node:crypto';
+import express from 'express';
+import { HttpError } from './store.js';
+
+const wrap = (fn) => (req, res, next) => {
+  try {
+    fn(req, res, next);
+  } catch (err) {
+    next(err);
+  }
+};
+
+export function createApiRouter(store) {
+  const r = express.Router();
+  r.use(express.json({ limit: '64kb' }));
+
+  r.get('/health', (req, res) => {
+    res.json({ ok: true, docs: store.listDocs().length });
+  });
+
+  r.get('/docs', wrap((req, res) => {
+    res.json({ docs: store.listDocs(), recent: store.recentVersions() });
+  }));
+
+  r.get('/docs/:slug', wrap((req, res) => {
+    res.json(store.getDoc(req.params.slug));
+  }));
+
+  r.get('/docs/:slug/content', wrap((req, res) => {
+    res.json(store.getContent(req.params.slug, req.query.version));
+  }));
+
+  r.get('/docs/:slug/versions', wrap((req, res) => {
+    res.json({ slug: req.params.slug, versions: store.getVersions(req.params.slug) });
+  }));
+
+  r.get('/docs/:slug/sections', wrap((req, res) => {
+    res.json(store.getSections(req.params.slug, req.query.version));
+  }));
+
+  r.get('/docs/:slug/sections/:sectionId', wrap((req, res) => {
+    res.json(store.getSection(req.params.slug, req.params.sectionId, req.query.version));
+  }));
+
+  r.get('/docs/:slug/annotations', wrap((req, res) => {
+    res.json(store.getAnnotations(req.params.slug, { versionId: req.query.version, status: req.query.status }));
+  }));
+
+  r.get('/docs/:slug/events', wrap((req, res) => {
+    res.json(store.getEvents(req.params.slug));
+  }));
+
+  // Deliberately tiny: the endpoint agents poll to stop early.
+  r.get('/docs/:slug/ready', wrap((req, res) => {
+    const body = JSON.stringify(store.getReady(req.params.slug));
+    const etag = `"${crypto.createHash('sha1').update(body).digest('hex').slice(0, 16)}"`;
+    res.set('Cache-Control', 'no-store');
+    res.set('ETag', etag);
+    if (req.headers['if-none-match'] === etag) {
+      res.status(304).end();
+      return;
+    }
+    res.type('application/json').send(body);
+  }));
+
+  r.use((req, res, next) => {
+    next(new HttpError(404, 'not_found', `No API route for ${req.method} ${req.originalUrl}`));
+  });
+
+  return r;
+}
+
+export function errorHandler(err, req, res, next) {
+  if (res.headersSent) {
+    next(err);
+    return;
+  }
+  if (err instanceof HttpError) {
+    res.status(err.status).json({ error: { code: err.code, message: err.message } });
+    return;
+  }
+  if (err.type === 'entity.parse.failed' || err instanceof SyntaxError) {
+    res.status(400).json({ error: { code: 'invalid_json', message: 'Request body is not valid JSON' } });
+    return;
+  }
+  console.error(err);
+  res.status(500).json({ error: { code: 'internal_error', message: 'Something went wrong on the server' } });
+}

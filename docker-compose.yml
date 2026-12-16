@@ -1,0 +1,14 @@
+services:
+  web:
+    build: .
+    ports:
+      - "3080:3080"
+    environment:
+      PORT: 3080
+      DOCS_DIR: /docs
+      DATA_DIR: /data
+    volumes:
+      - ./docs:/docs
+      - ./data:/data
+    user: "${UID:-1000}:${GID:-1000}"
+    restart: unless-stopped
