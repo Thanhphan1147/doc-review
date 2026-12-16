@@ -1,6 +1,7 @@
 <script>
   import { fmtDate, nf } from './format.js';
   import { handleNav } from './router.js';
+  import { VERSION_LABEL } from './version.js';
 
   let { docs, recent } = $props();
 
@@ -18,6 +19,7 @@
       <p class="state-title">No documents yet</p>
       <p class="state-text">Add a .md file to the docs directory and reload this page.</p>
     </div>
+    <p class="page-version" title="Build version">{VERSION_LABEL}</p>
   </div>
 {:else}
   <div class="page">
@@ -70,5 +72,6 @@
         </aside>
       {/if}
     </div>
+    <p class="page-version" title="Build version">{VERSION_LABEL}</p>
   </div>
 {/if}

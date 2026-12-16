@@ -4,5 +4,6 @@ export const app = $state({
   recent: [],
   list: { status: 'loading', error: null },
   doc: { status: 'idle', content: null, error: null, slug: null, version: null },
+  annotations: [], // notes of the viewed version (loaded with the doc)
   modal: null, // { type: 'history' } | { type: 'toc' }
 });

@@ -5,6 +5,7 @@
   import { handleNav, parseRoute } from './lib/router.js';
   import { flattenSections, scrollToSection } from './lib/format.js';
   import { ICON_CLOSE } from './lib/icons.js';
+  import { toastState } from './lib/toast.svelte.js';
   import Sidebar from './lib/Sidebar.svelte';
   import Topbar from './lib/Topbar.svelte';
   import DocList from './lib/DocList.svelte';
@@ -49,6 +50,7 @@
 
     if (r.name === 'list') {
       app.doc = { status: 'idle', content: null, error: null, slug: null, version: null };
+      app.annotations = [];
       app.list = { status: 'loading', error: null };
       document.title = 'Documents · doc-review';
       try {
@@ -65,15 +67,21 @@
       }
     } else if (r.name === 'doc') {
       app.doc = { status: 'loading', content: null, error: null, slug: r.slug, version: r.version };
+      app.annotations = [];
       document.title = `${r.slug} · doc-review`;
-      const [docsRes, contentRes] = await Promise.all([
+      const [docsRes, contentRes, annotationsRes] = await Promise.all([
         app.docs ? Promise.resolve({ docs: app.docs, recent: app.recent }) : api.docs().catch(() => null),
         api.content(r.slug, r.version).then(
           (c) => ({ ok: true, c }),
           (e) => ({ ok: false, e }),
         ),
+        api.annotations(r.slug, r.version || 'head').then(
+          (x) => x.annotations,
+          () => [],
+        ),
       ]);
       if (mySeq !== seq) return;
+      app.annotations = annotationsRes;
       if (docsRes) {
         app.docs = docsRes.docs;
         app.recent = docsRes.recent || [];
@@ -93,6 +101,7 @@
       }
     } else {
       app.doc = { status: 'idle', content: null, error: null, slug: null, version: null };
+      app.annotations = [];
       app.list = { status: 'idle', error: null };
       document.title = 'Page not found · doc-review';
     }
@@ -202,3 +211,5 @@
     </div>
   {/if}
 </dialog>
+
+<div class="toast" class:is-on={toastState.on} role="status" aria-live="polite">{toastState.text}</div>

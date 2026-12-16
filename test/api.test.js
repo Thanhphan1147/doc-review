@@ -205,3 +205,157 @@ test('client routes serve the single page, assets are served, unknown api paths 
     await s.close();
   }
 });
+
+const JSON_HEADERS = { 'content-type': 'application/json' };
+
+async function send(base, method, url, body) {
+  const res = await fetch(`${base}${url}`, {
+    method,
+    headers: JSON_HEADERS,
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  let json = null;
+  try {
+    json = await res.json();
+  } catch {
+    /* empty body */
+  }
+  return { res, json };
+}
+
+test('annotations: create, list, edit and delete through the API', async () => {
+  const s = await makeServer({ 'caching-notes.md': DOC });
+  try {
+    const created = await send(s.base, 'POST', '/api/docs/caching-notes/annotations', {
+      versionId: 'v1',
+      kind: 'range',
+      start: 20,
+      end: 26,
+      quote: 'Intro.',
+      prefix: '',
+      suffix: ' Keys carry the version.',
+      comment: 'Say what changed.',
+    });
+    assert.equal(created.res.status, 201);
+    assert.equal(created.res.headers.get('location'), '/api/docs/caching-notes/annotations/a1');
+    const a = created.json.annotation;
+    assert.equal(a.id, 'a1');
+    assert.equal(a.versionId, 'v1');
+    assert.equal(a.kind, 'range');
+    assert.equal(a.start, 20);
+    assert.equal(a.end, 26);
+    assert.equal(a.comment, 'Say what changed.');
+    assert.equal(a.status, 'open');
+
+    const section = await send(s.base, 'POST', '/api/docs/caching-notes/annotations', {
+      kind: 'section',
+      sectionId: 'keys',
+      comment: 'This section could be shorter.',
+    });
+    assert.equal(section.res.status, 201);
+    assert.equal(section.json.annotation.id, 'a2');
+    assert.equal(section.json.annotation.kind, 'section');
+    assert.equal(section.json.annotation.sectionId, 'keys');
+    assert.equal(section.json.annotation.quote, 'Keys');
+
+    const listed = await fetch(`${s.base}/api/docs/caching-notes/annotations?version=v1`).then((r) => r.json());
+    assert.deepEqual(listed.annotations.map((x) => x.id), ['a1', 'a2']);
+    const head = await fetch(`${s.base}/api/docs/caching-notes/annotations?version=head&status=open`).then((r) => r.json());
+    assert.equal(head.annotations.length, 2);
+    const addressed = await fetch(`${s.base}/api/docs/caching-notes/annotations?status=addressed`).then((r) => r.json());
+    assert.equal(addressed.annotations.length, 0);
+
+    // The ready endpoint now reports the open notes and a new ETag.
+    const ready = await fetch(`${s.base}/api/docs/caching-notes/ready`).then((r) => r.json());
+    assert.equal(ready.annotationCount, 2);
+    assert.equal(ready.headVersionId, 'v1');
+
+    const edited = await send(s.base, 'PATCH', '/api/docs/caching-notes/annotations/a1', { comment: '  Say what changed, briefly.  ' });
+    assert.equal(edited.res.status, 200);
+    assert.equal(edited.json.annotation.comment, 'Say what changed, briefly.');
+    assert.equal(edited.json.annotation.id, 'a1');
+
+    const deleted = await send(s.base, 'DELETE', '/api/docs/caching-notes/annotations/a1');
+    assert.equal(deleted.res.status, 200);
+    assert.deepEqual(deleted.json, { id: 'a1' });
+    const left = await fetch(`${s.base}/api/docs/caching-notes/annotations`).then((r) => r.json());
+    assert.deepEqual(left.annotations.map((x) => x.id), ['a2']);
+  } finally {
+    await s.close();
+  }
+});
+
+test('annotation write errors are JSON with codes', async () => {
+  const s = await makeServer({ 'caching-notes.md': DOC });
+  try {
+    const cases = [
+      ['POST', '/api/docs/caching-notes/annotations', { kind: 'weird', start: 0, end: 5, comment: 'x' }, 400, 'invalid_annotation'],
+      ['POST', '/api/docs/caching-notes/annotations', { start: 5, end: 5, comment: 'x' }, 400, 'invalid_annotation'],
+      ['POST', '/api/docs/caching-notes/annotations', { start: 0, end: 5, comment: '   ' }, 400, 'invalid_comment'],
+      ['POST', '/api/docs/caching-notes/annotations', { kind: 'section', sectionId: 'nope', comment: 'x' }, 400, 'invalid_annotation'],
+      ['PATCH', '/api/docs/caching-notes/annotations/a99', { comment: 'x' }, 404, 'annotation_not_found'],
+      ['DELETE', '/api/docs/caching-notes/annotations/a99', undefined, 404, 'annotation_not_found'],
+      ['POST', '/api/docs/nope/annotations', { start: 0, end: 5, comment: 'x' }, 404, 'doc_not_found'],
+    ];
+    for (const [method, url, body, status, code] of cases) {
+      const { res, json } = await send(s.base, method, url, body);
+      assert.equal(res.status, status, `${method} ${url}`);
+      assert.equal(json.error.code, code, `${method} ${url}`);
+      assert.equal(typeof json.error.message, 'string');
+    }
+
+    // A malformed JSON body is rejected with the JSON error shape too.
+    const bad = await fetch(`${s.base}/api/docs/caching-notes/annotations`, {
+      method: 'POST',
+      headers: JSON_HEADERS,
+      body: '{"comment": ',
+    });
+    assert.equal(bad.status, 400);
+    assert.equal((await bad.json()).error.code, 'invalid_json');
+  } finally {
+    await s.close();
+  }
+});
+
+test('annotations are refused on a version that is no longer head', async () => {
+  const s = await makeServer({ 'caching-notes.md': DOC });
+  try {
+    // Create one on v1 while it is head.
+    const first = await send(s.base, 'POST', '/api/docs/caching-notes/annotations', { start: 0, end: 5, comment: 'on v1' });
+    assert.equal(first.res.status, 201);
+
+    // A new version lands; v1's note becomes read-only.
+    s.store.registerVersion('caching-notes', { baseId: 'v1', markdown: DOC.replace('50', '60') });
+
+    const addOld = await send(s.base, 'POST', '/api/docs/caching-notes/annotations', {
+      versionId: 'v1',
+      start: 0,
+      end: 5,
+      comment: 'late note',
+    });
+    assert.equal(addOld.res.status, 409);
+    assert.equal(addOld.json.error.code, 'version_not_head');
+
+    const editOld = await send(s.base, 'PATCH', '/api/docs/caching-notes/annotations/a1', { comment: 'edit' });
+    assert.equal(editOld.res.status, 409);
+    assert.equal(editOld.json.error.code, 'annotation_locked');
+
+    const delOld = await send(s.base, 'DELETE', '/api/docs/caching-notes/annotations/a1');
+    assert.equal(delOld.res.status, 409);
+    assert.equal(delOld.json.error.code, 'annotation_locked');
+
+    // The list still shows v1's note on v1, and nothing on the new head.
+    const onV1 = await fetch(`${s.base}/api/docs/caching-notes/annotations?version=v1`).then((r) => r.json());
+    assert.equal(onV1.annotations.length, 1);
+    const onHead = await fetch(`${s.base}/api/docs/caching-notes/annotations?version=head`).then((r) => r.json());
+    assert.equal(onHead.annotations.length, 0);
+
+    // New notes attach to the new head by default.
+    const onV2 = await send(s.base, 'POST', '/api/docs/caching-notes/annotations', { start: 0, end: 5, comment: 'on v2' });
+    assert.equal(onV2.res.status, 201);
+    assert.equal(onV2.json.annotation.versionId, 'v2');
+    assert.equal(onV2.json.annotation.id, 'a2');
+  } finally {
+    await s.close();
+  }
+});

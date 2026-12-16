@@ -31,3 +31,9 @@ export function scrollToSection(id) {
   const target = document.getElementById(`sec-${id}`);
   if (target) target.scrollIntoView({ behavior: reduceMotion() ? 'auto' : 'smooth', block: 'start' });
 }
+
+/** Collapse whitespace and cut to `max` characters with an ellipsis. */
+export function truncate(text, max) {
+  const s = String(text ?? '').replace(/\s+/g, ' ').trim();
+  return s.length > max ? `${s.slice(0, max - 1).trimEnd()}…` : s;
+}

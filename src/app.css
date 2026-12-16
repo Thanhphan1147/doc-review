@@ -187,6 +187,16 @@ a {
   color: var(--text);
 }
 
+.sidebar-foot {
+  margin: auto 0 0;
+  padding: 16px 8px 0;
+  font-family: var(--mono); /* taste-skill-ignore: build id */
+  font-size: 11.5px;
+  line-height: 1.4;
+  letter-spacing: 0.01em;
+  color: var(--faint);
+}
+
 .doc-nav {
   display: flex;
   flex-direction: column;
@@ -356,6 +366,33 @@ a {
   color: var(--accent);
 }
 
+/* Annotate mode toggle: quiet outline at rest, ink fill while the mode is on. */
+.mode-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 36px;
+  padding: 0 12px;
+  border: 1px solid var(--control);
+  border-radius: var(--radius-control);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 13.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.mode-btn:hover {
+  border-color: var(--muted);
+}
+
+.mode-btn.is-on {
+  border-color: var(--text);
+  background: var(--text);
+  color: #fff;
+}
+
 .btn-outline {
   display: inline-flex;
   align-items: center;
@@ -390,6 +427,17 @@ a {
 
 .page {
   padding: 20px var(--pad) 56px;
+}
+
+/* Build string: bottom of the sidebar on wide screens, bottom of the page on narrow ones. */
+.page-version {
+  display: none;
+  margin: 28px 0 0;
+  font-family: var(--mono); /* taste-skill-ignore: build id */
+  font-size: 11.5px;
+  line-height: 1.4;
+  letter-spacing: 0.01em;
+  color: var(--faint);
 }
 
 .page-head {
@@ -553,14 +601,70 @@ a {
 /* ---------- Reader ---------- */
 
 .reader {
-  padding: 18px var(--pad) 72px;
+  --gutter: var(--pad);
+  position: relative;
+  isolation: isolate;
+  padding: 18px var(--gutter) 72px;
+  /* Text selection is the app's own gesture here; the browser's is switched off. */
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+}
+
+/* Marks: saved notes and the live swipe preview are a layer of tinted boxes over
+   the text, placed relative to the reader so they scroll with it. Boxes are
+   rebuilt from Range.getClientRects() on every move and on relayout; the layer
+   sits above the text so it paints the same in Chrome and WebKit (CSS Custom
+   Highlight does not paint over user-select: none text in WebKit). */
+.mark-layer {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 100%;
+  height: 100%;
+  z-index: 1;
+  pointer-events: none;
+}
+
+.mark-box {
+  position: absolute;
+  border-radius: 2px;
+}
+
+.mark-box.txt {
+  background-color: var(--mark-text);
+}
+
+.mark-box.sec {
+  background-color: var(--mark-heading);
+}
+
+.mark-box.live-txt {
+  background-color: rgba(27, 108, 128, 0.3);
+}
+
+.mark-box.live-sec {
+  background-color: rgba(168, 111, 12, 0.34);
+}
+
+/* Annotate mode owns the finger: swipes select, the reader does not scroll. */
+.reader.annotating {
+  touch-action: none;
 }
 
 .doc-head {
   margin: 0;
 }
 
+.doc-title-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+}
+
 .doc-title {
+  flex: 1;
+  min-width: 0;
   margin: 4px 0 0;
   font-size: 26px;
   line-height: 1.18;
@@ -569,12 +673,64 @@ a {
   text-wrap: balance;
 }
 
+.gesture-hint {
+  margin: 10px 0 0;
+  font-size: 12.5px;
+  line-height: 1.4;
+  color: var(--muted);
+}
+
+.gesture-hint strong {
+  font-weight: 600;
+  color: var(--text);
+}
+
+.mode-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 10px 0 0;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--raised);
+  color: var(--text);
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.mode-bar strong {
+  font-weight: 600;
+}
+
+/* The version / Annotate / History row anchors to the top of the sheet once the
+   title scrolls away, so annotate mode (and History) stay one tap away anywhere
+   in the document. Negative gutters let its background span the sheet edge to
+   edge, hiding the text that scrolls beneath it. */
 .doc-meta {
+  position: sticky;
+  top: 0;
+  z-index: 3;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 16px;
-  margin-top: 14px;
+  margin: 14px calc(var(--gutter) * -1) 0;
+  padding: 0 var(--gutter);
+  border-bottom: 1px solid transparent;
+  background: var(--surface);
+}
+
+.doc-meta.is-stuck {
+  border-bottom-color: var(--border);
+}
+
+.doc-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
 }
 
 .versions {
@@ -713,9 +869,55 @@ a {
 .prose h4,
 .prose h5,
 .prose h6 {
+  position: relative;
+  padding-right: 34px;
   scroll-margin-top: 20px;
   font-weight: 600;
   color: var(--text);
+}
+
+/* The copy button on every section heading (and on the title row). It holds no
+   text, so it never shifts the document's text offsets. */
+.copy-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border-radius: 8px;
+  color: var(--faint);
+  cursor: pointer;
+}
+
+.copy-btn:hover {
+  color: var(--text);
+  background: var(--active);
+}
+
+.prose .copy-btn {
+  position: absolute;
+  top: 50%;
+  right: -12px;
+  transform: translateY(-50%);
+}
+
+.title-copy {
+  position: static;
+  flex: none;
+  margin: 2px -10px 0 0;
+  transform: none;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .prose .copy-btn {
+    opacity: 0;
+  }
+
+  .prose :is(h1, h2, h3, h4, h5, h6):hover .copy-btn,
+  .prose .copy-btn:focus-visible {
+    opacity: 1;
+  }
 }
 
 .prose h1 {
@@ -1139,7 +1341,170 @@ a {
   font-size: 13px;
 }
 
+/* ---------- Composer (annotate bottom sheet) ---------- */
+
+.composer-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 4px 20px 20px;
+  overflow-y: auto;
+}
+
+.composer-ref {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--raised);
+  font-size: 13.5px;
+  line-height: 1.45;
+  color: var(--muted);
+}
+
+.composer-ref-text {
+  min-width: 0;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+
+.swatch {
+  flex: none;
+  width: 10px;
+  height: 10px;
+  border-radius: 2px;
+}
+
+.swatch-text {
+  background: rgba(27, 108, 128, 0.5);
+}
+
+.swatch-section {
+  background: rgba(168, 111, 12, 0.6);
+}
+
+.field-label {
+  margin-bottom: -4px;
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--text);
+}
+
+.composer-input {
+  width: 100%;
+  min-height: 84px;
+  max-height: 220px;
+  padding: 10px 12px;
+  border: 1px solid var(--control);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  font-size: 16px;
+  line-height: 1.45;
+  resize: none;
+}
+
+.composer-input::placeholder {
+  color: var(--faint);
+}
+
+.composer-note-text {
+  margin: 0;
+  font-size: 15px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.composer-error {
+  margin: 0;
+  font-size: 13px;
+  color: var(--negative);
+}
+
+.composer-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 4px;
+}
+
+.composer-actions .spacer {
+  flex: 1;
+}
+
+.btn-primary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 36px;
+  padding: 0 14px;
+  border-radius: var(--radius-control);
+  background: var(--text);
+  color: #fff;
+  font-size: 14px;
+  font-weight: 500;
+}
+
+.btn-primary:hover {
+  background: #2a2c30;
+}
+
+.btn-primary:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.btn-text {
+  display: inline-flex;
+  align-items: center;
+  min-height: 36px;
+  padding: 0 10px;
+  border-radius: 8px;
+  font-size: 14px;
+  color: var(--text);
+}
+
+.btn-text:hover {
+  background: var(--active);
+}
+
+.btn-text:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.btn-danger {
+  color: var(--negative);
+}
+
 /* ---------- Toast ---------- */
+
+.toast {
+  position: fixed;
+  left: 50%;
+  bottom: 24px;
+  z-index: 70;
+  transform: translate(-50%, 8px);
+  padding: 8px 14px;
+  border-radius: 8px;
+  background: var(--text);
+  color: #fff;
+  font-size: 13px;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.18s ease, transform 0.18s ease;
+}
+
+.toast.is-on {
+  opacity: 1;
+  transform: translate(-50%, 0);
+}
 
 .noscript {
   margin: 24px;
@@ -1237,7 +1602,8 @@ a {
   }
 
   .reader {
-    padding: 14px 18px 64px;
+    --gutter: 18px;
+    padding: 14px var(--gutter) 64px;
   }
 
   .doc-title {
@@ -1246,6 +1612,21 @@ a {
 
   .doc-meta {
     margin-top: 12px;
+  }
+
+  .mode-btn {
+    min-height: 44px;
+    padding: 0 14px;
+    font-size: 14px;
+  }
+
+  .doc-actions .text-btn {
+    min-height: 44px;
+    padding: 6px 6px;
+  }
+
+  .page-version {
+    display: block;
   }
 
   .prose {
@@ -1267,6 +1648,16 @@ a {
     border-right: 0;
     border-bottom: 0;
     border-radius: 16px 16px 0 0;
+  }
+
+  .composer-actions .btn-primary,
+  .composer-actions .btn-text,
+  .composer-actions .btn-outline {
+    min-height: 44px;
+  }
+
+  .composer-actions .btn-outline {
+    height: auto;
   }
 }
 

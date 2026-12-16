@@ -262,6 +262,154 @@ test('registerVersion refreshes the stored title when the new H1 changes', () =>
   assert.equal(store.listDocs()[0].title, 'Caching, second edition');
 });
 
+test('createAnnotation adds an open note to the head version and returns it', () => {
+  const { docsDir, dataDir } = fixture({ 'notes-on-caching.md': DOC_A });
+  const store = createStore({ docsDir, dataDir });
+  store.init();
+
+  const a = store.createAnnotation('notes-on-caching', {
+    versionId: 'v1',
+    kind: 'range',
+    start: 10,
+    end: 25,
+    quote: 'Opening paragraph',
+    prefix: 'x',
+    suffix: 'y',
+    comment: '  Tighten this.  ',
+  });
+  assert.equal(a.id, 'a1');
+  assert.equal(a.versionId, 'v1');
+  assert.equal(a.kind, 'range');
+  assert.equal(a.sectionId, null);
+  assert.equal(a.start, 10);
+  assert.equal(a.end, 25);
+  assert.equal(a.comment, 'Tighten this.');
+  assert.equal(a.status, 'open');
+  assert.equal(typeof a.createdAt, 'string');
+
+  const b = store.createAnnotation('notes-on-caching', { kind: 'section', sectionId: 'cache-keys', comment: 'Whole section is thin' });
+  assert.equal(b.id, 'a2');
+  assert.equal(b.kind, 'section');
+  assert.equal(b.sectionId, 'cache-keys');
+  assert.equal(b.quote, 'Cache keys'); // a section note defaults its quote to the heading title
+
+  const list = store.getAnnotations('notes-on-caching', { versionId: 'head' });
+  assert.deepEqual(list.annotations.map((x) => x.id), ['a1', 'a2']);
+  assert.equal(store.getReady('notes-on-caching').annotationCount, 2);
+  // persisted: a fresh store sees the same notes
+  const again = createStore({ docsDir, dataDir });
+  again.init();
+  assert.equal(again.getAnnotations('notes-on-caching').annotations.length, 2);
+});
+
+test('createAnnotation validates comment, kind, range and section', () => {
+  const { docsDir, dataDir } = fixture({ 'notes-on-caching.md': DOC_A });
+  const store = createStore({ docsDir, dataDir });
+  store.init();
+  const bad = (input, status, code) =>
+    assert.throws(
+      () => store.createAnnotation('notes-on-caching', input),
+      (e) => e instanceof HttpError && e.status === status && e.code === code,
+    );
+
+  bad({ start: 0, end: 5, comment: '   ' }, 400, 'invalid_comment');
+  bad({ start: 0, end: 5 }, 400, 'invalid_comment');
+  bad({ kind: 'weird', start: 0, end: 5, comment: 'x' }, 400, 'invalid_annotation');
+  bad({ start: 5, end: 5, comment: 'x' }, 400, 'invalid_annotation');
+  bad({ start: 6, end: 5, comment: 'x' }, 400, 'invalid_annotation');
+  bad({ start: -1, end: 5, comment: 'x' }, 400, 'invalid_annotation');
+  bad({ start: 0, end: 5.5, comment: 'x' }, 400, 'invalid_annotation');
+  bad({ kind: 'section', sectionId: 'nope', comment: 'x' }, 400, 'invalid_annotation');
+  bad({ kind: 'section', comment: 'x' }, 400, 'invalid_annotation');
+
+  assert.throws(
+    () => store.createAnnotation('missing-doc', { start: 0, end: 5, comment: 'x' }),
+    (e) => e instanceof HttpError && e.status === 404 && e.code === 'doc_not_found',
+  );
+  assert.equal(store.getAnnotations('notes-on-caching').annotations.length, 0);
+});
+
+test('annotations are locked to the head version', () => {
+  const { docsDir, dataDir } = fixture({ 'notes-on-caching.md': DOC_A });
+  const store = createStore({ docsDir, dataDir });
+  store.init();
+  store.registerVersion('notes-on-caching', { baseId: 'v1', markdown: DOC_A });
+
+  // v1 is no longer head: new notes are refused there...
+  assert.throws(
+    () => store.createAnnotation('notes-on-caching', { versionId: 'v1', start: 0, end: 5, comment: 'x' }),
+    (e) => e instanceof HttpError && e.status === 409 && e.code === 'version_not_head',
+  );
+  // ...but land on head when no version is given.
+  const a = store.createAnnotation('notes-on-caching', { start: 0, end: 5, comment: 'on head' });
+  assert.equal(a.versionId, 'v2');
+
+  // Once v2 is superseded, its notes cannot be edited or deleted any more.
+  store.registerVersion('notes-on-caching', { baseId: 'v2', markdown: DOC_A });
+  assert.throws(
+    () => store.updateAnnotation('notes-on-caching', a.id, { comment: 'edit' }),
+    (e) => e instanceof HttpError && e.status === 409 && e.code === 'annotation_locked',
+  );
+  assert.throws(
+    () => store.deleteAnnotation('notes-on-caching', a.id),
+    (e) => e instanceof HttpError && e.status === 409 && e.code === 'annotation_locked',
+  );
+  assert.equal(store.getAnnotations('notes-on-caching').annotations.length, 1);
+});
+
+test('updateAnnotation edits the comment and deleteAnnotation removes the note', () => {
+  const { docsDir, dataDir } = fixture({ 'notes-on-caching.md': DOC_A });
+  const store = createStore({ docsDir, dataDir });
+  store.init();
+  const a = store.createAnnotation('notes-on-caching', { start: 0, end: 5, comment: 'First pass' });
+
+  const updated = store.updateAnnotation('notes-on-caching', 'a1', { comment: '  Better wording.  ' });
+  assert.equal(updated.comment, 'Better wording.');
+  assert.equal(updated.id, 'a1');
+  assert.equal(store.getAnnotations('notes-on-caching').annotations[0].comment, 'Better wording.');
+  assert.throws(
+    () => store.updateAnnotation('notes-on-caching', 'a1', { comment: ' ' }),
+    (e) => e instanceof HttpError && e.status === 400 && e.code === 'invalid_comment',
+  );
+
+  assert.deepEqual(store.deleteAnnotation('notes-on-caching', a.id), { id: 'a1' });
+  assert.equal(store.getAnnotations('notes-on-caching').annotations.length, 0);
+
+  // ids keep increasing after a delete
+  const next = store.createAnnotation('notes-on-caching', { start: 0, end: 5, comment: 'Third' });
+  assert.equal(next.id, 'a2');
+
+  assert.throws(
+    () => store.updateAnnotation('notes-on-caching', 'a1', { comment: 'x' }),
+    (e) => e instanceof HttpError && e.status === 404 && e.code === 'annotation_not_found',
+  );
+  assert.throws(
+    () => store.deleteAnnotation('notes-on-caching', 'a1'),
+    (e) => e instanceof HttpError && e.status === 404 && e.code === 'annotation_not_found',
+  );
+});
+
+test('getAnnotations filters by version and status', () => {
+  const { docsDir, dataDir } = fixture({ 'notes-on-caching.md': DOC_A });
+  const store = createStore({ docsDir, dataDir });
+  store.init();
+  store.createAnnotation('notes-on-caching', { start: 0, end: 5, comment: 'on v1' });
+  store.registerVersion('notes-on-caching', { baseId: 'v1', markdown: DOC_A });
+  store.createAnnotation('notes-on-caching', { start: 0, end: 5, comment: 'on v2' });
+
+  const all = store.getAnnotations('notes-on-caching').annotations;
+  assert.equal(all.length, 2);
+  assert.deepEqual(store.getAnnotations('notes-on-caching', { versionId: 'v1' }).annotations.map((a) => a.comment), ['on v1']);
+  assert.deepEqual(store.getAnnotations('notes-on-caching', { versionId: 'v2' }).annotations.map((a) => a.comment), ['on v2']);
+  assert.deepEqual(store.getAnnotations('notes-on-caching', { versionId: 'head' }).annotations.map((a) => a.comment), ['on v2']);
+  assert.equal(store.getAnnotations('notes-on-caching', { status: 'open' }).annotations.length, 2);
+  assert.equal(store.getAnnotations('notes-on-caching', { status: 'addressed' }).annotations.length, 0);
+  assert.throws(
+    () => store.getAnnotations('notes-on-caching', { versionId: 'v9' }),
+    (e) => e instanceof HttpError && e.status === 404 && e.code === 'version_not_found',
+  );
+});
+
 test('ready endpoint payload reflects head and open annotation count', () => {
   const { docsDir, dataDir } = fixture({ 'notes-on-caching.md': DOC_A });
   const store = createStore({ docsDir, dataDir });

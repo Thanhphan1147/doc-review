@@ -1,6 +1,7 @@
 <script>
   import BrandMark from './BrandMark.svelte';
   import { handleNav } from './router.js';
+  import { VERSION_LABEL } from './version.js';
 
   let { docs = null, activeSlug = null } = $props();
 </script>
@@ -27,4 +28,5 @@
       {/each}
     {/if}
   </nav>
+  <p class="sidebar-foot" title="Build version">{VERSION_LABEL}</p>
 </aside>
