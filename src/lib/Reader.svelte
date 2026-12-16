@@ -1,12 +1,11 @@
 <script>
   import { api, ApiError } from './api.js';
   import { app } from './state.svelte.js';
-  import { docUrl, flattenSections, scrollToSection, truncate } from './format.js';
+  import { docUrl, flattenSections, scrollToSection } from './format.js';
   import { handleNav } from './router.js';
   import { ICON_CHEVRON, ICON_COPY } from './icons.js';
   import { createTextMap } from './textmap.js';
-  import { Annotator, highlightsSupported } from './annotate.js';
-  import { applyHighlights, clearAnnotationHighlights } from './highlights.js';
+  import { Annotator } from './annotate.js';
   import { toast } from './toast.svelte.js';
   import { VERSION_LABEL } from './version.js';
   import TocList from './TocList.svelte';
@@ -22,6 +21,8 @@
 
   let annotateMode = $state(false);
   let liveInfo = $state(null);
+  let markBoxes = $state.raw([]);
+  let layoutTick = $state(0);
   let composer = $state(null);
   let saving = $state(false);
   let saveError = $state(null);
@@ -30,13 +31,6 @@
   const ts = $derived(content.titleSection);
   const allSections = $derived(flattenSections(content.sections));
   const tocItems = $derived(allSections.filter((s) => !s.isTitle));
-  // Where CSS Custom Highlight painting is unavailable, say what is selected instead.
-  const liveChip = $derived.by(() => {
-    if (!liveInfo || highlightsSupported()) return null;
-    return liveInfo.kind === 'section'
-      ? `Section · ${liveInfo.sectionTitle ?? ''}`
-      : `“${truncate(liveInfo.text, 140)}”`;
-  });
 
   function sectionPath(id) {
     const s = allSections.find((x) => x.id === id);
@@ -78,12 +72,54 @@
     engine?.setMode(on);
   });
 
-  // Saved notes of the viewed version: range notes in the accent tint, section notes in amber.
+  // Marks — saved notes and the live swipe preview — are a layer of tinted boxes
+  // over the text, placed relative to the reader so they scroll with it. Both
+  // colours repaint on every move (and on relayout), in every browser: CSS
+  // Custom Highlight does not paint over user-select: none text in WebKit.
   $effect(() => {
+    const root = rootEl;
     const m = map;
-    if (!m) return;
-    applyHighlights(m, app.annotations, content);
-    return () => clearAnnotationHighlights();
+    void layoutTick;
+    void annotateMode; // the header changes height with the mode, so the text moves
+    if (!root || !m) {
+      markBoxes = [];
+      return;
+    }
+    const base = root.getBoundingClientRect();
+    const boxes = [];
+    const add = (start, end, tone) => {
+      for (const r of m.rectsForOffsets(start, end)) {
+        boxes.push({ x: r.left - base.left, y: r.top - base.top, w: r.width, h: r.height, tone });
+      }
+    };
+    for (const a of app.annotations) {
+      if (a.kind === 'section') {
+        const bounds = a.sectionId ? m.sectionBounds(a.sectionId) : null;
+        if (bounds) add(bounds.start, bounds.end, 'sec');
+        else if (Number.isInteger(a.start) && Number.isInteger(a.end)) add(a.start, a.end, 'sec');
+      } else if (Number.isInteger(a.start) && Number.isInteger(a.end)) {
+        add(a.start, a.end, 'txt');
+      }
+    }
+    if (liveInfo) add(liveInfo.start, liveInfo.end, liveInfo.kind === 'section' ? 'live-sec' : 'live-txt');
+    markBoxes = boxes;
+  });
+
+  // Late fonts, rotation or a resized window move the text under the boxes.
+  $effect(() => {
+    if (!rootEl || !proseEl) return;
+    let alive = true;
+    const bump = () => {
+      if (alive) layoutTick += 1;
+    };
+    const ro = new ResizeObserver(bump);
+    ro.observe(rootEl);
+    ro.observe(proseEl);
+    if (document.fonts && document.fonts.ready) document.fonts.ready.then(bump, () => {});
+    return () => {
+      alive = false;
+      ro.disconnect();
+    };
   });
 
   /* ---------- copy buttons ---------- */
@@ -269,6 +305,14 @@
 </script>
 
 <div class="page reader" class:annotating={annotateMode} bind:this={rootEl}>
+  <div class="mark-layer" aria-hidden="true">
+    {#each markBoxes as b, i (i)}
+      <span
+        class="mark-box {b.tone}"
+        style={`left:${b.x}px;top:${b.y}px;width:${b.w}px;height:${b.h}px`}
+      ></span>
+    {/each}
+  </div>
   <header class="doc-head">
     <div class="doc-title-row">
       <h1
@@ -349,10 +393,6 @@
   </div>
   <p class="page-version" title="Build version">{VERSION_LABEL}</p>
 </div>
-
-{#if liveChip}
-  <p class="live-chip" role="status" aria-live="polite">{liveChip}</p>
-{/if}
 
 {#if composer}
   <Composer

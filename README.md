@@ -82,14 +82,18 @@ versions and rollback, rejection events, the diff view — that is step 3.
   The mode stays on after saving so several passages can be marked in a row.
   Clicks in the sheet's first 350 ms are ignored, so the closing click of the
   gesturing touch cannot dismiss the sheet or press a button by accident.
-- **Marks.** Range notes paint in the accent tint (`--mark-text`), section
-  notes in amber (`--mark-heading`), through the CSS Custom Highlight API, so
-  the article DOM is never wrapped or mutated. Highlights are rebuilt from the
-  API after a reload. The transient swipe preview does not depend on that API:
-  it is a fixed layer of rects over the text, so it repaints on every move in
-  every browser; where `CSS.highlights` is unavailable a small dark chip at the
-  bottom also names the live selection, and where `<dialog>.showModal` is
-  missing, the sheet falls back to a plain open dialog.
+- **Marks.** Saved notes and the live swipe preview are both painted as a layer
+  of tinted boxes over the text (`.mark-layer`, rebuilt from
+  `Range.getClientRects()` and placed relative to the reader, so they scroll
+  with it): range notes in the accent tint (`--mark-text`), section notes in
+  amber (`--mark-heading`), the live preview a shade stronger and rebuilt on
+  every move — so the highlight follows the finger, in every browser. The
+  article DOM is never wrapped or mutated, and the layer repaints on resize,
+  rotation and late font loads. (The CSS Custom Highlight API was the first
+  approach, but WebKit does not paint `::highlight()` over `user-select: none`
+  text, so it left WebKit readers with no marks at all.) Marks are rebuilt from
+  the API after a reload; where `<dialog>.showModal` is missing, the note sheet
+  falls back to a plain open dialog.
 - **Tap a highlight** to reopen its note: edit the text, delete it, or (on an
   earlier version) read it. Notes belong to the version they were written on;
   only the head version accepts new ones.
@@ -188,7 +192,7 @@ Errors are JSON: `{"error": {"code": "version_not_found", "message": "…"}}`.
 server/        config.js · markdown.js (render + sections) · store.js (versions, mirrors, annotations) · api.js · index.js
 src/           main.js · App.svelte · app.css (plain CSS, design tokens)
   lib/         api.js · router.js · format.js · icons.js · state.svelte.js · toast.svelte.js · version.js
-               annotate.js (gesture engine) · textmap.js (text offsets ↔ DOM ranges) · highlights.js · snap.js
+               annotate.js (gesture engine) · textmap.js (text offsets ↔ DOM ranges) · snap.js
                DocList.svelte · Reader.svelte · Composer.svelte · Sidebar.svelte · Topbar.svelte · HistoryList.svelte
                TocList.svelte · StateBlock.svelte · SkeletonList.svelte · SkeletonReader.svelte · BrandMark.svelte
 public/fonts/  IBM Plex Sans + IBM Plex Mono (self-hosted, copied to dist/ by Vite)

@@ -19,10 +19,6 @@ const MOVE_PROBES = (() => {
   return points.sort((a, b) => Math.hypot(a[0], a[1]) - Math.hypot(b[0], b[1]));
 })();
 
-export function highlightsSupported() {
-  return typeof CSS !== 'undefined' && !!CSS.highlights && typeof Highlight === 'function';
-}
-
 /**
  * The annotate gesture, in one class:
  *   quick swipe            → scroll (we never touch the event)
@@ -58,9 +54,6 @@ export class Annotator {
     this.raf = 0;
     this.heading = null;
     this.sectionMode = false;
-    this.live = null;
-    this.liveSel = null;
-    this.overlay = null;
     this.lastGestureEnd = -1e9;
     this.attached = false;
 
@@ -72,7 +65,6 @@ export class Annotator {
       '_onMouseDown',
       '_onMouseMove',
       '_onMouseUp',
-      '_onScroll',
     ]) {
       // Every handler reports instead of failing silently: a gesture that cannot
       // run must say why (the reader shows it as a toast).
@@ -100,7 +92,6 @@ export class Annotator {
     root.addEventListener('mousedown', this._onMouseDown);
     window.addEventListener('mousemove', this._onMouseMove);
     window.addEventListener('mouseup', this._onMouseUp);
-    window.addEventListener('scroll', this._onScroll, true);
   }
 
   detach() {
@@ -114,13 +105,7 @@ export class Annotator {
     root.removeEventListener('mousedown', this._onMouseDown);
     window.removeEventListener('mousemove', this._onMouseMove);
     window.removeEventListener('mouseup', this._onMouseUp);
-    window.removeEventListener('scroll', this._onScroll, true);
     this._abort();
-    this._clearOverlay();
-    if (this.overlay) {
-      this.overlay.remove();
-      this.overlay = null;
-    }
   }
 
   /**
@@ -311,10 +296,6 @@ export class Annotator {
     };
   }
 
-  _onScroll() {
-    if (this.state === 'selecting' && this.liveSel) this._repaintLive();
-  }
-
   _moveTo(x, y) {
     this.pointer = { x, y };
     let caret = this.map.caretAt(x, y, this.root);
@@ -366,73 +347,7 @@ export class Annotator {
   }
 
   _updateLive() {
-    const name = this.sectionMode ? 'sel-section' : 'sel-range';
-    const sel = this._liveSelection();
-    if (!sel) {
-      this._setLive(name, null);
-      return;
-    }
-    this._setLive(name, this.map.rangeFromOffsets(sel.start, sel.end), sel);
-  }
-
-  /**
-   * Transient selection preview. Painted as fixed, pointer-events:none rects over
-   * the text (not through CSS Custom Highlight) so it updates on every touchmove
-   * even where that API is unavailable or defers repaints during a touch.
-   */
-  _setLive(name, range, sel = null) {
-    if (!range) {
-      this.live = null;
-      this.liveSel = null;
-      this._clearOverlay();
-      this._emitLive();
-      return;
-    }
-    this.live = name;
-    this.liveSel = { start: sel.start, end: sel.end, name };
-    this._paintLive(range, name);
-    this._emitLive();
-  }
-
-  _paintLive(range, name) {
-    if (!this.overlay) {
-      const layer = document.createElement('div');
-      layer.className = 'live-layer';
-      layer.setAttribute('aria-hidden', 'true');
-      document.body.appendChild(layer);
-      this.overlay = layer;
-    }
-    this.overlay.dataset.kind = name === 'sel-section' ? 'section' : 'range';
-    const frag = document.createDocumentFragment();
-    for (const r of range.getClientRects()) {
-      if (r.width <= 0 || r.height <= 0) continue;
-      const box = document.createElement('span');
-      box.style.left = `${r.left}px`;
-      box.style.top = `${r.top}px`;
-      box.style.width = `${r.width}px`;
-      box.style.height = `${r.height}px`;
-      frag.appendChild(box);
-    }
-    this.overlay.replaceChildren(frag);
-  }
-
-  _repaintLive() {
-    if (!this.liveSel) return;
-    const range = this.map.rangeFromOffsets(this.liveSel.start, this.liveSel.end);
-    if (range) this._paintLive(range, this.liveSel.name);
-  }
-
-  _clearOverlay() {
-    if (this.overlay) this.overlay.replaceChildren();
-  }
-
-  /** Tells the reader what is selected right now (used where highlights cannot paint). */
-  _emitLive() {
     if (!this.onLive) return;
-    if (this.state !== 'selecting') {
-      this.onLive(null);
-      return;
-    }
     const sel = this._liveSelection();
     if (!sel || sel.end <= sel.start) {
       this.onLive(null);
@@ -442,14 +357,13 @@ export class Annotator {
       kind: this.sectionMode ? 'section' : 'range',
       text: this.map.text.slice(sel.start, sel.end),
       sectionTitle: this.sectionMode && this.heading ? this.heading.title : null,
+      start: sel.start,
+      end: sel.end,
     });
   }
 
-  /** Clear the transient selection highlight (called when the composer closes). */
+  /** Clear the live selection preview (called when the composer closes). */
   clearLive() {
-    this.live = null;
-    this.liveSel = null;
-    this._clearOverlay();
     if (this.onLive) this.onLive(null);
   }
 

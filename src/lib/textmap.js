@@ -121,6 +121,17 @@ export function createTextMap({ titleEl = null, articleEl, content }) {
 
   const BLOCK_SELECTOR = 'p, li, h1, h2, h3, h4, h5, h6, td, th, blockquote, pre, dt, dd, figcaption';
 
+  const segmentIndexAt = (offset) => {
+    let lo = 0;
+    let hi = segments.length - 1;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (offset < segments[mid].end) hi = mid;
+      else lo = mid + 1;
+    }
+    return lo;
+  };
+
   const segmentAt = (offset) => {
     let lo = 0;
     let hi = segments.length - 1;
@@ -151,6 +162,38 @@ export function createTextMap({ titleEl = null, articleEl, content }) {
     boundsById,
     boundsOf,
     sectionBounds: (id) => boundsById.get(id) ?? null,
+
+    /**
+     * Rectangles for a span of the offset space, taken text node by text node.
+     * A single Range across blocks would stretch its first and last line to the
+     * whole line box (a heading's line runs under its copy button, for one), so
+     * each node contributes its own tightly-fitted fragments instead.
+     */
+    rectsForOffsets(start, end) {
+      if (!segments.length) return [];
+      const s0 = Math.min(Math.max(start, 0), total);
+      const e0 = Math.min(Math.max(end, 0), total);
+      if (e0 <= s0) return [];
+      const out = [];
+      for (let i = segmentIndexAt(s0); i < segments.length; i++) {
+        const seg = segments[i];
+        if (seg.start >= e0) break;
+        const a = Math.max(s0, seg.start) - seg.start;
+        const b = Math.min(e0, seg.end) - seg.start;
+        if (b <= a) continue;
+        const r = document.createRange();
+        try {
+          r.setStart(seg.node, a);
+          r.setEnd(seg.node, b);
+        } catch {
+          continue;
+        }
+        for (const rect of r.getClientRects()) {
+          if (rect.width >= 0.5 && rect.height >= 0.5) out.push(rect);
+        }
+      }
+      return out;
+    },
 
     rangeFromOffsets(start, end) {
       if (!segments.length) return null;
