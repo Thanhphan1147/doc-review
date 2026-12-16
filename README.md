@@ -230,8 +230,6 @@ with a white sheet, IBM Plex Sans, IBM Plex Mono for IDs and code only, accent
 glyph). The build id in the sidebar foot / page foot is mono (its two lines
 carry `taste-skill-ignore`). Lint: 0 FAIL, 9 WARN (8 × mono, the dealt face for
 ids/code; 1 × shadow, on the dialog). Inspector: reader 0 FAIL / 0 WARN;
-document list 0 FAIL / 2 WARN — `hero-void` (the white sheet is the library's
+document list 0 FAIL / 1 WARN — `hero-void` (the white sheet is the library's
 page surface and three sample documents cannot fill a 900 px viewport; content
-spans both columns from the top) and `blank-gap` (the sidebar rail holds the
-library at the top and the pinned build id at the bottom; the stretch between
-them is the rail's one rest, only visible with a short list).
+spans both columns from the top).
