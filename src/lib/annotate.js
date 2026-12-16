@@ -33,6 +33,7 @@ export class Annotator {
     this.content = content;
     this.enabled = enabled;
     this.onCommit = onCommit;
+    this.mode = false; // annotate mode: a drag selects at once and the reader does not scroll under the finger
     this.sectionsById = new Map(flattenSections(content.sections).map((s) => [s.id, s]));
 
     this.state = 'idle'; // idle | pending | selecting
@@ -90,6 +91,15 @@ export class Annotator {
     this._abort();
   }
 
+  /**
+   * Switch the annotate mode on or off. Off, the reader scrolls and taps only
+   * open existing notes. On, swipes select immediately and scrolling waits.
+   */
+  setMode(on) {
+    this.mode = Boolean(on);
+    if (!this.mode && (this.state === 'selecting' || this.state === 'pending')) this._abort();
+  }
+
   /* ---------- input ---------- */
 
   _isIgnored(target) {
@@ -97,7 +107,7 @@ export class Annotator {
   }
 
   _onTouchStart(e) {
-    if (!this.enabled) return;
+    if (!this.enabled || !this.mode) return;
     if (e.touches.length !== 1) {
       this._abort();
       return;
@@ -123,8 +133,19 @@ export class Annotator {
     }
     const t = e.touches[0];
     this.pointer = { x: t.clientX, y: t.clientY };
+    // Annotate mode: the page never scrolls under the finger, so every move is ours.
+    if (this.mode && e.cancelable) e.preventDefault();
     if (this.state === 'pending') {
-      if (Math.hypot(t.clientX - this.startX, t.clientY - this.startY) > TOUCH_SLOP) this._abort();
+      const slop = this.mode ? 4 : TOUCH_SLOP;
+      if (Math.hypot(t.clientX - this.startX, t.clientY - this.startY) > slop) {
+        if (this.mode) {
+          clearTimeout(this.timer);
+          if (this._engage(this.startX, this.startY)) this._moveTo(t.clientX, t.clientY);
+          else this._abort();
+        } else {
+          this._abort();
+        }
+      }
       return;
     }
     if (this.state === 'selecting') {
@@ -148,7 +169,7 @@ export class Annotator {
   }
 
   _onMouseDown(e) {
-    if (!this.enabled || e.button !== 0) return;
+    if (!this.enabled || !this.mode || e.button !== 0) return;
     if (this._isIgnored(e.target)) return;
     this.kind = 'mouse';
     this.startX = e.clientX;

@@ -8,6 +8,7 @@
   import { Annotator } from './annotate.js';
   import { applyHighlights, clearAnnotationHighlights } from './highlights.js';
   import { toast } from './toast.svelte.js';
+  import { VERSION_LABEL } from './version.js';
   import TocList from './TocList.svelte';
   import Composer from './Composer.svelte';
 
@@ -19,6 +20,7 @@
   let map = $state.raw(null);
   let engine = null;
 
+  let annotateMode = $state(false);
   let composer = $state(null);
   let saving = $state(false);
   let saveError = $state(null);
@@ -54,6 +56,12 @@
       inst.detach();
       engine = null;
     };
+  });
+
+  // Annotate mode: swipes select at once and the reader stops scrolling under the finger.
+  $effect(() => {
+    const on = annotateMode;
+    engine?.setMode(on);
   });
 
   // Saved notes of the viewed version: range notes in the accent tint, section notes in amber.
@@ -246,7 +254,7 @@
   }
 </script>
 
-<div class="page reader" bind:this={rootEl}>
+<div class="page reader" class:annotating={annotateMode} bind:this={rootEl}>
   <header class="doc-head">
     <div class="doc-title-row">
       <h1
@@ -276,17 +284,34 @@
           >{v.id}</a>
         {/each}
       </nav>
-      <button
-        type="button"
-        class="text-btn"
-        aria-haspopup="dialog"
-        onclick={() => (app.modal = { type: 'history' })}
-      >
-        History {@html ICON_CHEVRON}
-      </button>
+      <div class="doc-actions">
+        {#if content.isHead}
+          <button
+            type="button"
+            class="mode-btn"
+            class:is-on={annotateMode}
+            aria-pressed={annotateMode}
+            onclick={() => (annotateMode = !annotateMode)}
+          >{annotateMode ? 'Done' : 'Annotate'}</button>
+        {/if}
+        <button
+          type="button"
+          class="text-btn"
+          aria-haspopup="dialog"
+          onclick={() => (app.modal = { type: 'history' })}
+        >
+          History {@html ICON_CHEVRON}
+        </button>
+      </div>
     </div>
     {#if content.isHead}
-      <p class="gesture-hint">Hold a passage to annotate it — hold a heading for its whole section.</p>
+      {#if annotateMode}
+        <p class="mode-bar" role="status">
+          <span><strong>Annotate mode</strong> — swipe over text to select it; hold a heading for its whole section. Scrolling is off.</span>
+        </p>
+      {:else}
+        <p class="gesture-hint">Tap <strong>Annotate</strong>, then swipe over text to add a note — or hold a heading for its whole section.</p>
+      {/if}
     {/if}
   </header>
 
@@ -308,6 +333,7 @@
       {/if}
     </nav>
   </div>
+  <p class="page-version" title="Build version">{VERSION_LABEL}</p>
 </div>
 
 {#if composer}

@@ -1,6 +1,9 @@
 services:
   web:
-    build: .
+    build:
+      context: .
+      args:
+        COMMIT_SHA: "${COMMIT_SHA:-dev}"
     ports:
       - "3080:3080"
     environment:

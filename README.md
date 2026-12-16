@@ -20,9 +20,14 @@ dependencies.
   column; a reading view with a contents rail on wide screens and a Contents
   sheet on narrow ones; a version strip and History sheet; earlier versions
   open read-only with a notice back to the current one.
-- **Annotate mode** (below): hold-drag word-snapped selection, whole-section
-  notes from a heading, a bottom-sheet composer, saved highlights in two
-  colours, tap a highlight to edit or delete, a copy button on every section.
+- **Annotate mode** (below): an explicit **Annotate / Done** toggle in the reader, swipe-to-select
+  while scrolling is off, whole-section notes from a heading, a bottom-sheet composer, saved
+  highlights in two colours, tap a highlight to edit or delete, a copy button on every section.
+- **Build version.** The app's version and short commit (`v0.2.0 · 407754b`) sit at the bottom of
+  the screen — pinned to the bottom of the sidebar on wide screens, at the end of the page on
+  phones and tablets — so a deployed demo can be told apart at a glance. Vite bakes it in from
+  `package.json` and `git rev-parse --short HEAD` (or the `VITE_COMMIT_SHA` / `COMMIT_SHA` build
+  arg, which is how the Docker image gets it).
 - **Versioned store.** `DATA_DIR/<slug>/` holds `meta.json`,
   `annotations.json`, `events.json` and one markdown snapshot per version
   (`versions/v1.md`, `v2.md`, …). The head version is mirrored back to
@@ -46,20 +51,26 @@ versions and rollback, rejection events, the diff view — that is step 3.
 
 ## Annotate mode
 
-- **Quick swipe scrolls.** A drag that moves before the hold registers is left
-  to the browser as a normal scroll; nothing is selected.
-- **Press and hold (~280 ms), then drag** selects text, snapped to word
-  boundaries at both ends; holding without dragging selects the word under
-  the finger. Dragging near the top or bottom of the sheet auto-scrolls.
-  (With a mouse, press-drag selects at once; a plain click does nothing.)
-- **Press and hold on a heading** selects the whole section — the heading and
-  everything under it — and paints it amber; a drag that begins in a heading
-  selects inside that heading only and stops at the end of the heading line.
+- **The Annotate button.** The head version's reader carries an **Annotate** toggle next to
+  History. Off, the page is a plain reading view: swipes scroll, and tapping a highlighted passage
+  or a section heading still reopens its note. On, the button turns to **Done** (ink fill), a bar
+  under the header says what the mode does, and the reader takes the finger: swipes select text at
+  once and the page stops scrolling (`.reader.annotating { touch-action: none }` plus
+  `preventDefault` on every touch move). **Done** returns to reading and scrolling; a reload always
+  starts in read mode; earlier versions never offer the button.
+- **Swipe to select.** In annotate mode, press and drag selects text, snapped to word boundaries
+  at both ends; holding still without dragging picks the word under the finger; dragging near the
+  top or bottom of the sheet auto-scrolls, so a selection can run past the screen. (With a mouse,
+  press-drag selects at once; a plain click does nothing.)
+- **Press and hold on a heading** selects the whole section — the heading and everything under it
+  — and paints it amber; a drag that begins in a heading selects inside that heading only and
+  stops at the end of the heading line.
 - **Lifting the finger** opens the note sheet: the quoted passage (or
   `Section · path` for a section note) and a textarea, focused so the keyboard
   opens; the sheet lifts above the keyboard on iOS via `visualViewport` and
   Chrome resizes the layout viewport (`interactive-widget=resizes-content`).
   Cancel or Escape leaves nothing behind; Save writes the note through the API.
+  The mode stays on after saving so several passages can be marked in a row.
 - **Marks.** Range notes paint in the accent tint (`--mark-text`), section
   notes in amber (`--mark-heading`), through the CSS Custom Highlight API, so
   the article DOM is never wrapped or mutated. Highlights are rebuilt from the
@@ -112,11 +123,13 @@ its head.
 ## Docker
 
 ```bash
-docker compose up -d --build     # http://localhost:3080
+COMMIT_SHA=$(git rev-parse --short HEAD) docker compose up -d --build     # http://localhost:3080
 ```
 
 `docs/` is mounted at `/docs` and `data/` at `/data`. The container runs as
-`${UID:-1000}:${GID:-1000}` so the store it writes stays owned by you.
+`${UID:-1000}:${GID:-1000}` so the store it writes stays owned by you. The
+`COMMIT_SHA` build arg is what the footer's build id shows (it defaults to
+`dev` when omitted, since `.git` is not part of the build context).
 
 ## API
 
@@ -157,7 +170,7 @@ Errors are JSON: `{"error": {"code": "version_not_found", "message": "…"}}`.
 ```
 server/        config.js · markdown.js (render + sections) · store.js (versions, mirrors, annotations) · api.js · index.js
 src/           main.js · App.svelte · app.css (plain CSS, design tokens)
-  lib/         api.js · router.js · format.js · icons.js · state.svelte.js · toast.svelte.js
+  lib/         api.js · router.js · format.js · icons.js · state.svelte.js · toast.svelte.js · version.js
                annotate.js (gesture engine) · textmap.js (text offsets ↔ DOM ranges) · highlights.js · snap.js
                DocList.svelte · Reader.svelte · Composer.svelte · Sidebar.svelte · Topbar.svelte · HistoryList.svelte
                TocList.svelte · StateBlock.svelte · SkeletonList.svelte · SkeletonReader.svelte · BrandMark.svelte
@@ -201,8 +214,11 @@ App style dealt by the `taste` skill: **framed-sheet** (light) — tinted frame
 with a white sheet, IBM Plex Sans, IBM Plex Mono for IDs and code only, accent
 `#1b6c80` reserved for the current version, links and range marks; amber
 `#a86f0c` is the section-note colour (and the highlight line in the brand
-glyph). Lint: 0 FAIL, 9 WARN (8 × mono, the dealt face for ids/code; 1 ×
-shadow, on the dialog). Inspector: reader 0 FAIL / 0 WARN; document list 0 FAIL
-/ 1 WARN (`hero-void` — the white sheet is the library's page surface and three
-sample documents cannot fill a 900 px viewport; content spans both columns from
-the top).
+glyph). The build id in the sidebar foot / page foot is mono (its two lines
+carry `taste-skill-ignore`). Lint: 0 FAIL, 9 WARN (8 × mono, the dealt face for
+ids/code; 1 × shadow, on the dialog). Inspector: reader 0 FAIL / 0 WARN;
+document list 0 FAIL / 2 WARN — `hero-void` (the white sheet is the library's
+page surface and three sample documents cannot fill a 900 px viewport; content
+spans both columns from the top) and `blank-gap` (the sidebar rail holds the
+library at the top and the pinned build id at the bottom; the stretch between
+them is the rail's one rest, only visible with a short list).
