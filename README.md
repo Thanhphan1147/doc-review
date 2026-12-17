@@ -14,7 +14,7 @@ The UI is a **Svelte 5** single-page app (runes, no SvelteKit) built with
 `src/app.css`; the server is Express 5 + markdown-it, no other runtime
 dependencies.
 
-## What exists today (steps 1–5)
+## What exists today (steps 1–6)
 
 - **Reader.** Document list with section and word counts and a latest-version
   column; a reading view with a contents rail on wide screens and a Contents
@@ -25,7 +25,7 @@ dependencies.
   while scrolling is off, whole-section selections from a heading in annotate/delete, a bottom-sheet
   composer for notes, an editor sheet for replacements or a confirmation sheet for deletions, saved
   highlights in two colours, tap a highlight to edit or delete, a copy button on every section.
-- **Build version.** The app's version and short commit (`v0.6.0 · <short commit>`) sit at the bottom of
+- **Build version.** The app's version and short commit (`v0.7.0 · <short commit>`) sit at the bottom of
   the screen — pinned to the bottom of the sidebar on wide screens, at the end of the page on
   phones and tablets — so a deployed demo can be told apart at a glance. Vite bakes it in from
   `package.json` and `git rev-parse --short HEAD` (or the `VITE_COMMIT_SHA` / `COMMIT_SHA` build
@@ -61,6 +61,11 @@ dependencies.
   revision with the notes written on it (`DELETE /api/docs/:slug`,
   `DELETE /api/docs/:slug/versions/:versionId`). Reading never scrolls sideways: phones
   stack table rows as labelled cards and wrap long code lines.
+- **Speed** (below): nginx in front (`docker compose` runs `web` + `nginx`) gzips every
+  text response and micro-caches `GET /api/docs` and `GET /api/docs/:slug/content` for
+  5 s; each version's title, word count and section count are stored in `meta.json` when
+  the snapshot is written (no markdown parsing on list reads) and rendered content is
+  cached per version in memory.
 
 Not built yet: the version diff view.
 
@@ -300,17 +305,49 @@ its head.
 COMMIT_SHA=$(git rev-parse --short HEAD) docker compose up -d --build     # http://localhost:3080
 ```
 
-`docs/` is mounted at `/docs` and `data/` at `/data`. The container runs as
+`docker compose` starts two services: **`web`** (the app image, not published on
+the host) and **`nginx`** (built from `docker/nginx.Dockerfile` with
+`docker/nginx.conf`), which listens on `${PORT:-3080}` and proxies to `web:3080`.
+`web` waits for its healthcheck (`GET /api/health`) before nginx starts. `docs/`
+is mounted at `/docs` and `data/` at `/data`; point those mounts elsewhere with
+`DOCS_VOLUME=/path/to/docs DATA_VOLUME=/path/to/data`. The app container runs as
 `${UID:-1000}:${GID:-1000}` so the store it writes stays owned by you. The
 `COMMIT_SHA` build arg is what the footer's build id shows (it defaults to
 `dev` when omitted, since `.git` is not part of the build context).
 
-Caching is set so a redeploy is picked up on the next load: `index.html` (root
-and every client-side route) is served `Cache-Control: no-cache` because it
-names the hashed bundle, files under `/assets/` are
+**nginx in front** (`docker/nginx.conf`):
+- **gzip** for every text response the app serves (`text/*`, JavaScript, JSON,
+  SVG) above 1 KB — the 116 KB bundle goes out as ~38 KB, the 110 KB rendered
+  content of the spec as ~29 KB — with `Vary: Accept-Encoding`.
+- **A 5 s micro-cache** (`proxy_cache`, `proxy_cache_lock`,
+  `proxy_cache_use_stale updating` + `proxy_cache_background_update` for
+  stale-while-revalidate) on the two heavy reads: `GET /api/docs` and
+  `GET /api/docs/<slug>/content` (key includes the query string, so an explicit
+  `?version=` is cached separately). The response carries `X-Cache-Status:
+  MISS|HIT|BYPASS|UPDATING`. A request with the header `X-Cache-Bypass: 1`
+  skips the cached copy and refreshes it; the web client sends that header for
+  six seconds after any of its own mutations (upload, annotate/edit/ready,
+  rollback, delete) so a refetch never reads stale state.
+- Everything else passes straight through — `/api/docs/:slug/ready` (which the
+  app serves `no-store`), annotations, events, POST/PATCH/DELETE, the SPA
+  routes and `/assets/*` (browser-cached as below). `client_max_body_size` is
+  3 MB so the app's own 2 MB JSON limit gives the error.
+
+App-side caching is set so a redeploy is picked up on the next load:
+`index.html` (root and every client-side route) is served `Cache-Control:
+no-cache` because it names the hashed bundle, files under `/assets/` are
 `public, max-age=31536000, immutable`, other static files (the fonts) keep one
 hour, and a request for a missing `/assets/*` file returns `404` instead of the
 HTML page — so a stale page fails loudly rather than rendering blank.
+
+**Inside the app**, a version's title, word count and section count are computed
+once when its snapshot is written (on import, upload, a new version, a rollback,
+and backfilled at startup for older stores) and kept in `meta.json` beside the
+version, so `GET /api/docs`, `GET /api/docs/:slug` and the History list read JSON
+only and never parse markdown. The rendered HTML/section tree of a version is
+parsed once and cached in memory (`renderCache`, keyed by slug and version id —
+snapshots are immutable; entries are dropped when a version or document is
+deleted).
 
 ## API
 
@@ -393,6 +430,13 @@ start, end, quote, text}}`, and notes on the old version stay with it and lock.
 
 Errors are JSON: `{"error": {"code": "version_not_found", "message": "…"}}`.
 
+Behind the compose stack's nginx, `GET /api/docs` and `GET /api/docs/:slug/content`
+may be answered from a 5 s micro-cache (`X-Cache-Status: MISS|HIT|BYPASS|UPDATING`
+in the response). Send `X-Cache-Bypass: 1` to skip the cached copy and refresh it
+— the web client does that automatically for a few seconds after its own writes.
+Nothing else is cached by nginx (`/ready`, `/events`, annotations, writes and
+`/assets/*` behave exactly as before).
+
 ## Layout
 
 ```
@@ -405,8 +449,8 @@ src/           main.js · App.svelte · app.css (plain CSS, design tokens)
 public/fonts/  IBM Plex Sans + IBM Plex Mono (self-hosted, copied to dist/ by Vite)
 index.html · vite.config.js
 docs/          three sample markdown files
-test/          markdown.test.js · store.test.js · api.test.js · snap.test.js · delete.test.js · deletion.api.test.js · update.test.js · update.api.test.js · content-range.test.js · static.test.js · handoff.test.js · handoff.api.test.js · lifecycle.test.js · lifecycle.api.test.js (node --test)
-Dockerfile (multi-stage: Vite build → runtime image) · docker-compose.yml · .github/workflows/ci.yml
+test/          markdown.test.js · store.test.js · api.test.js · snap.test.js · delete.test.js · deletion.api.test.js · update.test.js · update.api.test.js · content-range.test.js · static.test.js · handoff.test.js · handoff.api.test.js · lifecycle.test.js · lifecycle.api.test.js · summary.test.js (node --test)
+Dockerfile (multi-stage: Vite build → runtime image) · docker-compose.yml (web + nginx) · docker/nginx.conf · docker/nginx.Dockerfile · .github/workflows/ci.yml
 ```
 
 ## Tests
@@ -416,7 +460,7 @@ npm test           # API tests use a temp stand-in for dist/, so no build is nee
 npm run build      # the client build; CI runs this before the tests
 ```
 
-142 tests on the Node test runner: section extraction (nesting, setext, fences,
+146 tests on the Node test runner: section extraction (nesting, setext, fences,
 front matter, duplicates, sources), the version store (import, register,
 conflicts, mirrors, re-init warnings, recent versions, annotations and their
 head-version lock), the HTTP API (shapes, 404/409/400 codes, ETag/304, SPA
@@ -447,7 +491,12 @@ document and its store, deleting an old revision with its notes while refusing
 the head, numbers never reused after deletions and rollbacks, the ready-only
 listing — plus `lifecycle.api.test.js`: 201 + Location on upload, 400/409/422
 refusals, document delete 200/404, version delete 200/404/422, `?ready=1`
-filtering), plus the table `data-label` tests in `markdown.test.js`.
+filtering), plus the table `data-label` tests in `markdown.test.js`, and the
+version summaries and render cache (`summary.test.js`: every new version gets a
+summary that matches its rendered content, `init` backfills summaries for an
+older store, the list and metadata answer with the snapshot file removed,
+rendered content is cached per version and stays right across rollback and
+delete).
 
 ## Demo data
 
