@@ -18,6 +18,11 @@ const MAX_DOC_MARKDOWN = 512_000;
 const MAX_NOTE = 300;
 const MAX_REASON = 500;
 const REJECTION_LIMIT = 5;
+// Every document keeps its newest 10 versions unless it sets its own limit
+// (meta.keepVersions); the head is never pruned, whatever the limit.
+export const DEFAULT_KEEP_VERSIONS = 10;
+export const MIN_KEEP_VERSIONS = 1;
+export const MAX_KEEP_VERSIONS = 1000;
 
 function iso() {
   return new Date().toISOString();
@@ -146,6 +151,46 @@ export function createStore({ docsDir, dataDir }) {
     }
   }
 
+  function keepVersionsOf(meta) {
+    const n = meta.keepVersions;
+    return Number.isInteger(n) && n >= MIN_KEEP_VERSIONS && n <= MAX_KEEP_VERSIONS ? n : DEFAULT_KEEP_VERSIONS;
+  }
+
+  /**
+   * Remove one version from the store: its snapshot file, its cached render, its
+   * place in meta.versions, and the notes written on it. Returns how many notes
+   * went with it. The caller writes meta.json.
+   */
+  function dropVersion(meta, version) {
+    fs.rmSync(versionPath(meta.slug, version.id), { force: true });
+    dropCachedContent(meta.slug, version.id);
+    meta.versions = meta.versions.filter((v) => v.id !== version.id);
+    const data = readAnnotations(meta.slug);
+    const kept = data.annotations.filter((a) => a.versionId !== version.id);
+    const notesRemoved = data.annotations.length - kept.length;
+    if (notesRemoved) writeJson(annotationsPath(meta.slug), { annotations: kept });
+    return notesRemoved;
+  }
+
+  /**
+   * Keep the newest `keepVersions` versions of a document. The oldest versions
+   * that are not the head go first; the head is never pruned, so a rollback to an
+   * old version (or a limit of 1) keeps the version being viewed. Version numbers
+   * are not reused (meta.nextVersion is untouched). The caller writes meta.json.
+   */
+  function pruneVersions(meta) {
+    const limit = keepVersionsOf(meta);
+    const pruned = [];
+    let notesRemoved = 0;
+    while (meta.versions.length > limit) {
+      const victim = meta.versions.find((v) => v.id !== meta.head);
+      if (!victim) break;
+      notesRemoved += dropVersion(meta, victim);
+      pruned.push(victim.id);
+    }
+    return { pruned, notesRemoved };
+  }
+
   function versionSummary(meta, version) {
     if (!version.summary) {
       version.summary = summarize(parsedVersion(meta.slug, version.id));
@@ -167,6 +212,7 @@ export function createStore({ docsDir, dataDir }) {
       note: version.note ?? null,
       ready: Boolean(meta.readyAt),
       readyAt: meta.readyAt ?? null,
+      keepVersions: keepVersionsOf(meta),
       title: parsed.title ?? meta.title,
       markdown,
       html: parsed.html,
@@ -199,6 +245,7 @@ export function createStore({ docsDir, dataDir }) {
       head: 'v1',
       readyAt: null,
       nextVersion: 2,
+      keepVersions: DEFAULT_KEEP_VERSIONS,
       versions: [{ id: 'v1', baseId: null, createdAt: now, note: null, summary: summarize(parsed) }],
     };
     fs.mkdirSync(versionsDir(slug), { recursive: true });
@@ -242,6 +289,7 @@ export function createStore({ docsDir, dataDir }) {
       head: 'v1',
       readyAt: null,
       nextVersion: 2,
+      keepVersions: DEFAULT_KEEP_VERSIONS,
       versions: [{ id: 'v1', baseId: null, createdAt: now, note: null, summary: summarize(parsed) }],
     };
     fs.mkdirSync(versionsDir(slug), { recursive: true });
@@ -278,15 +326,29 @@ export function createStore({ docsDir, dataDir }) {
     if (version.id === meta.head) {
       throw new HttpError(422, 'cannot_delete_head', `Version "${version.id}" is current — roll back first to remove it`);
     }
-    fs.rmSync(versionPath(slug, version.id), { force: true });
-    dropCachedContent(slug, version.id);
-    meta.versions = meta.versions.filter((v) => v.id !== version.id);
+    const notesRemoved = dropVersion(meta, version);
     writeJson(metaPath(slug), meta);
-    const data = readAnnotations(slug);
-    const kept = data.annotations.filter((a) => a.versionId !== version.id);
-    const notesRemoved = data.annotations.length - kept.length;
-    if (notesRemoved) writeJson(annotationsPath(slug), { annotations: kept });
     return { versionId: version.id, notesRemoved, doc: getDoc(slug) };
+  }
+
+  /**
+   * Each document keeps its own `keepVersions` (default 10). Lowering the limit
+   * prunes the oldest non-head versions at once, with their notes, and reports
+   * which ids went.
+   */
+  function setKeepVersions(slug, { keepVersions } = {}) {
+    const meta = requireMeta(slug);
+    if (!Number.isInteger(keepVersions) || keepVersions < MIN_KEEP_VERSIONS || keepVersions > MAX_KEEP_VERSIONS) {
+      throw new HttpError(
+        400,
+        'invalid_keep_versions',
+        `keepVersions must be a whole number between ${MIN_KEEP_VERSIONS} and ${MAX_KEEP_VERSIONS}`,
+      );
+    }
+    meta.keepVersions = keepVersions;
+    const { pruned, notesRemoved } = pruneVersions(meta);
+    writeJson(metaPath(slug), meta);
+    return { doc: getDoc(slug), pruned, notesRemoved };
   }
 
   function init() {
@@ -359,6 +421,24 @@ export function createStore({ docsDir, dataDir }) {
       }
       if (changed) writeJson(metaPath(meta.slug), meta);
     }
+
+    // Retention: a store from before the setting gets the default limit once, and
+    // a document that is over its limit is trimmed to it on startup.
+    for (const meta of metas.values()) {
+      let changed = false;
+      if (!Number.isInteger(meta.keepVersions)) {
+        meta.keepVersions = DEFAULT_KEEP_VERSIONS;
+        changed = true;
+      }
+      const { pruned } = pruneVersions(meta);
+      if (pruned.length) {
+        changed = true;
+        warnings.push(
+          `Pruned ${pruned.length} old version${pruned.length === 1 ? '' : 's'} of "${meta.slug}" (${pruned.join(', ')}) to keep the last ${keepVersionsOf(meta)}.`,
+        );
+      }
+      if (changed) writeJson(metaPath(meta.slug), meta);
+    }
     return warnings;
   }
 
@@ -378,6 +458,7 @@ export function createStore({ docsDir, dataDir }) {
         words: summary.words,
         annotationCount: annotations.filter((a) => a.versionId === meta.head).length,
         ready: Boolean(meta.readyAt),
+        keepVersions: keepVersionsOf(meta),
         createdAt: meta.createdAt,
         updatedAt: meta.updatedAt,
       });
@@ -397,6 +478,7 @@ export function createStore({ docsDir, dataDir }) {
       updatedAt: meta.updatedAt,
       ready: Boolean(meta.readyAt),
       readyAt: meta.readyAt ?? null,
+      keepVersions: keepVersionsOf(meta),
       annotationCount: annotations.filter((a) => a.versionId === meta.head).length,
       versions: meta.versions.map((v) => ({
         id: v.id,
@@ -742,9 +824,10 @@ export function createStore({ docsDir, dataDir }) {
     meta.updatedAt = now;
     meta.readyAt = null;
     meta.title = parsed.title ?? meta.title;
+    const { pruned, notesRemoved } = pruneVersions(meta);
     writeJson(metaPath(slug), meta);
     fs.writeFileSync(mirrorPath(meta.sourceFile), markdown);
-    return { version, doc: getDoc(slug) };
+    return { version, doc: getDoc(slug), pruned, notesRemoved };
   }
 
   /**
@@ -771,10 +854,12 @@ export function createStore({ docsDir, dataDir }) {
     }
     const quote = result.quote;
     const short = quote.length > 80 ? `${quote.slice(0, 79)}…` : quote;
-    const { version, doc } = registerVersion(slug, { baseId: meta.head, markdown: result.markdown, note: `Deleted: “${short}”` });
+    const { version, doc, pruned, notesRemoved } = registerVersion(slug, { baseId: meta.head, markdown: result.markdown, note: `Deleted: “${short}”` });
     return {
       version,
       doc,
+      pruned,
+      notesRemoved,
       deletion: { fromVersionId: version.baseId, toVersionId: version.id, start, end, quote },
     };
   }
@@ -812,7 +897,7 @@ export function createStore({ docsDir, dataDir }) {
     const short = (s, n) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
     const oldShort = short(result.quote, 48);
     const newShort = short(result.text.replace(/\s+/g, ' ').trim(), 48);
-    const { version, doc } = registerVersion(slug, {
+    const { version, doc, pruned, notesRemoved } = registerVersion(slug, {
       baseId: meta.head,
       markdown: result.markdown,
       note: `Updated: “${oldShort}” → “${newShort}”`,
@@ -820,6 +905,8 @@ export function createStore({ docsDir, dataDir }) {
     return {
       version,
       doc,
+      pruned,
+      notesRemoved,
       update: {
         fromVersionId: version.baseId,
         toVersionId: version.id,
@@ -856,6 +943,7 @@ export function createStore({ docsDir, dataDir }) {
     createDocument,
     deleteDocument,
     deleteVersion,
+    setKeepVersions,
     warnings,
   };
 }

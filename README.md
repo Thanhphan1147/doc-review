@@ -14,7 +14,7 @@ The UI is a **Svelte 5** single-page app (runes, no SvelteKit) built with
 `src/app.css`; the server is Express 5 + markdown-it, no other runtime
 dependencies.
 
-## What exists today (steps 1–6)
+## What exists today (steps 1–7)
 
 - **Reader.** Document list with section and word counts and a latest-version
   column; a reading view with a contents rail on wide screens and a Contents
@@ -25,7 +25,7 @@ dependencies.
   while scrolling is off, whole-section selections from a heading in annotate/delete, a bottom-sheet
   composer for notes, an editor sheet for replacements or a confirmation sheet for deletions, saved
   highlights in two colours, tap a highlight to edit or delete, a copy button on every section.
-- **Build version.** The app's version and short commit (`v0.7.0 · <short commit>`) sit at the bottom of
+- **Build version.** The app's version and short commit (`v0.8.0 · <short commit>`) sit at the bottom of
   the screen — pinned to the bottom of the sidebar on wide screens, at the end of the page on
   phones and tablets — so a deployed demo can be told apart at a glance. Vite bakes it in from
   `package.json` and `git rev-parse --short HEAD` (or the `VITE_COMMIT_SHA` / `COMMIT_SHA` build
@@ -66,6 +66,11 @@ dependencies.
   5 s; each version's title, word count and section count are stored in `meta.json` when
   the snapshot is written (no markdown parsing on list reads) and rendered content is
   cached per version in memory.
+- **Retention** (below): each document keeps its newest 10 versions by default
+  (`keepVersions` in `meta.json`, changeable per document from History → **Change** or
+  `PATCH /api/docs/:slug`); older versions and the notes on them are pruned when a new
+  version is registered or the limit is lowered, while the head is never pruned and
+  version numbers are never reused.
 
 Not built yet: the version diff view.
 
@@ -157,6 +162,34 @@ curl -s localhost:3080/api/docs/release-0-4-draft/rejections
   markdown renderer, shown through `td::before`) so a five-column table reads at 320 px
   without a horizontal scroll. The `.table-wrap` frame stays as the scroll fallback on
   wider screens.
+
+## Retention: how many versions a document keeps
+
+- **Default 10, per document.** Every document carries `keepVersions` in its `meta.json`
+  (10 when it is created or uploaded; filled in at startup for stores that predate the
+  setting). `GET /api/docs` rows, `GET /api/docs/:slug` and the content payload all report
+  the effective limit.
+- **Pruning.** When a new version is registered (a reviewer deletion or update, an agent
+  `POST /api/docs/:slug/versions`, or a store registration) the oldest versions beyond
+  the limit are removed: the snapshot file, its cached render, its entry in
+  `meta.versions`, and the notes written on that version. `pruneVersions` runs after
+  every registration and reports `{pruned: [ids], notesRemoved}` in the response.
+- **The head is never pruned.** Even with a limit of 1 or after a rollback to an old
+  version, the current head stays. Version numbers are not reused: `meta.nextVersion` is
+  untouched, so pruning v1–v8 still leaves the next version as `v14`, and `baseId` keeps
+  the historical lineage even when the version it names has been pruned.
+- **Lowering the limit prunes at once**, raising it deletes nothing. Rollback itself
+  never prunes (it adds no version); it stays a pointer move with its event.
+- **In the UI.** Opening History on the head shows `Keeps the last 10 versions — Change`.
+  **Change** opens a bottom sheet (number field 1–1000, the current limit prefilled) whose
+  hint names how many older versions saving removes right now when the new limit is
+  below the number kept; the sheet validates the range and disables Save otherwise.
+  Saving calls `PATCH /api/docs/:slug`, shows a toast with the pruned count, and refreshes
+  the reader and the library list. Earlier versions are read-only views and show no
+  Change control.
+- **Migration.** A store from before the setting gets `keepVersions: 10` at the next
+  `init`, and any document already over the limit is trimmed once then with a warning in
+  the startup warnings list.
 
 ## Annotate, update and delete modes
 
@@ -354,12 +387,13 @@ deleted).
 | Method | Path | Returns |
 | --- | --- | --- |
 | GET | `/api/health` | `{ok, docs}` |
-| GET | `/api/docs` | `{docs: [{slug, title, headVersionId, versionCount, sectionCount, words, annotationCount, ready, createdAt, updatedAt}], recent: [{slug, title, versionId, baseId, isHead, createdAt, note}]}` — `?ready=1` (`true`) narrows `docs` to the documents marked ready |
+| GET | `/api/docs` | `{docs: [{slug, title, headVersionId, versionCount, sectionCount, words, annotationCount, ready, keepVersions, createdAt, updatedAt}], recent: [{slug, title, versionId, baseId, isHead, createdAt, note}]}` — `?ready=1` (`true`) narrows `docs` to the documents marked ready |
 | POST | `/api/docs` | `201 {doc}` + `Location` — add a document from an uploaded `.md`: body `{filename, markdown}`; the slug comes from the file name (`409 document_exists`, `400 invalid_document` / `invalid_markdown`, `422 cannot_create`) |
 | DELETE | `/api/docs/:slug` | `{slug, deleted: true}` — removes the document, its mirror file and its store (versions, notes, events); `404 doc_not_found` |
 | DELETE | `/api/docs/:slug/versions/:versionId` | `{versionId, notesRemoved, doc}` — removes an old revision, its snapshot and the notes written on it; the head is `422 cannot_delete_head`, an unknown id `404 version_not_found` |
-| GET | `/api/docs/:slug` | Doc metadata with `versions[]` (`id, baseId, createdAt, note, isHead, annotationCount`), `ready`, `readyAt` |
-| GET | `/api/docs/:slug/content?version=` | `{versionId, headVersionId, isHead, baseId, createdAt, note, ready, readyAt, title, markdown, html, lineCount, words, sections, titleSection, versions}` — `html` is rendered and anchor-tagged; default version is head |
+| PATCH | `/api/docs/:slug` | `{doc, pruned, notesRemoved}` — sets the document's version retention: body `{keepVersions}` (whole number 1–1000; `400 invalid_keep_versions`, `404 doc_not_found`). Lowering the limit prunes the oldest non-head versions at once and lists their ids in `pruned`; raising it deletes nothing |
+| GET | `/api/docs/:slug` | Doc metadata with `versions[]` (`id, baseId, createdAt, note, isHead, annotationCount`), `ready`, `readyAt`, `keepVersions` |
+| GET | `/api/docs/:slug/content?version=` | `{versionId, headVersionId, isHead, baseId, createdAt, note, ready, readyAt, keepVersions, title, markdown, html, lineCount, words, sections, titleSection, versions}` — `html` is rendered and anchor-tagged; default version is head |
 | GET | `/api/docs/:slug/versions` | `{slug, versions[]}` |
 | GET | `/api/docs/:slug/sections?version=` | `{versionId, headVersionId, isHead, sections}` — heading tree with `{id, level, title, path, startLine, endLine, parentId, isTitle, children}` (endLine exclusive) |
 | GET | `/api/docs/:slug/sections/:sectionId?version=` | `{versionId, isHead, section, source}` — `source` is the raw markdown of the section and its subtree |
@@ -368,11 +402,11 @@ deleted).
 | PATCH | `/api/docs/:slug/annotations/:id` | `{annotation}`. Body `{comment}` |
 | DELETE | `/api/docs/:slug/annotations/:id` | `{id}` |
 | GET | `/api/docs/:slug/events` | `{events: [{id, type: "rollback", at, from, fromNote, to, reason, by}]}` — rollback events, oldest first |
-| POST | `/api/docs/:slug/deletions` | `201 {version, doc, deletion}` + `Location` — removes the selected text from the head version and registers the next version. Body `{versionId, start, end}` |
-| POST | `/api/docs/:slug/updates` | `201 {version, doc, update}` + `Location` — replaces the selected text in the head version with `text` and registers the next version. Body `{versionId, start, end, text}` |
+| POST | `/api/docs/:slug/deletions` | `201 {version, doc, pruned, notesRemoved, deletion}` + `Location` — removes the selected text from the head version and registers the next version. Body `{versionId, start, end}` |
+| POST | `/api/docs/:slug/updates` | `201 {version, doc, pruned, notesRemoved, update}` + `Location` — replaces the selected text in the head version with `text` and registers the next version. Body `{versionId, start, end, text}` |
 | GET | `/api/docs/:slug/ready` | `{ready, readyAt, headVersionId, annotationCount}` — `Cache-Control: no-store` + `ETag`; send `If-None-Match` for a `304` |
 | POST | `/api/docs/:slug/ready` | `{ready, readyAt, headVersionId, annotationCount}` — marks the head ready for review. Body `{versionId?}` (default head); stale version `409 version_conflict`; idempotent |
-| POST | `/api/docs/:slug/versions` | `201 {version, doc}` + `Location` — an agent-registered version. Body `{baseId, markdown, note?}`; `400 invalid_version` / `invalid_markdown` / `invalid_note`, `409 version_conflict`, `422 cannot_register` |
+| POST | `/api/docs/:slug/versions` | `201 {version, doc, pruned, notesRemoved}` + `Location` — an agent-registered version. Body `{baseId, markdown, note?}`; `400 invalid_version` / `invalid_markdown` / `invalid_note`, `409 version_conflict`, `422 cannot_register` |
 | POST | `/api/docs/:slug/rollbacks` | `201 {event, doc}` + `Location` — moves the head back to `toVersionId` and records why; the rejected version stays. Body `{versionId?, toVersionId, reason}`; `400 invalid_rollback` / `invalid_reason`, `404 version_not_found`, `409 version_conflict`, `422 cannot_rollback` |
 | GET | `/api/docs/:slug/rejections` | `{rejections: [{id, at, rejectedVersionId, rejectedNote, restoredVersionId, reason}]}` — the last five rollbacks, newest first |
 
@@ -449,7 +483,7 @@ src/           main.js · App.svelte · app.css (plain CSS, design tokens)
 public/fonts/  IBM Plex Sans + IBM Plex Mono (self-hosted, copied to dist/ by Vite)
 index.html · vite.config.js
 docs/          three sample markdown files
-test/          markdown.test.js · store.test.js · api.test.js · snap.test.js · delete.test.js · deletion.api.test.js · update.test.js · update.api.test.js · content-range.test.js · static.test.js · handoff.test.js · handoff.api.test.js · lifecycle.test.js · lifecycle.api.test.js · summary.test.js (node --test)
+test/          markdown.test.js · store.test.js · api.test.js · snap.test.js · delete.test.js · deletion.api.test.js · update.test.js · update.api.test.js · content-range.test.js · static.test.js · handoff.test.js · handoff.api.test.js · lifecycle.test.js · lifecycle.api.test.js · summary.test.js · retention.test.js · retention.api.test.js (node --test)
 Dockerfile (multi-stage: Vite build → runtime image) · docker-compose.yml (web + nginx) · docker/nginx.conf · docker/nginx.Dockerfile · .github/workflows/ci.yml
 ```
 
@@ -460,7 +494,7 @@ npm test           # API tests use a temp stand-in for dist/, so no build is nee
 npm run build      # the client build; CI runs this before the tests
 ```
 
-146 tests on the Node test runner: section extraction (nesting, setext, fences,
+155 tests on the Node test runner: section extraction (nesting, setext, fences,
 front matter, duplicates, sources), the version store (import, register,
 conflicts, mirrors, re-init warnings, recent versions, annotations and their
 head-version lock), the HTTP API (shapes, 404/409/400 codes, ETag/304, SPA
@@ -496,7 +530,14 @@ version summaries and render cache (`summary.test.js`: every new version gets a
 summary that matches its rendered content, `init` backfills summaries for an
 older store, the list and metadata answer with the snapshot file removed,
 rendered content is cached per version and stays right across rollback and
-delete).
+delete), and version retention (`retention.test.js`: the default keeps the newest
+10, old snapshots go while the files and notes of pruned versions are removed,
+ids are never reused, a per-document limit survives a restart and leaves other
+documents alone, `init` fills the default for an older store and trims what is
+over it, lowering a limit prunes at once, the head survives a limit of 1 and a
+rollback, bad limits are refused — plus `retention.api.test.js`: `PATCH
+/api/docs/:slug` 200/400/404, `keepVersions` in the list, the metadata and the
+content, `pruned` reported by registrations).
 
 ## Demo data
 
