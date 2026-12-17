@@ -1,5 +1,25 @@
 import { flattenSections } from './format.js';
 
+/**
+ * Each section's own content span: the blocks below its heading and before its
+ * first child heading (or the end of the section when it has no children).
+ * Update mode clamps a swipe to one of these, so an update touches one heading
+ * or one section's own text — never a sub-section.
+ */
+export function sectionContentRanges(sections, blocks) {
+  const ranges = [];
+  for (const section of flattenSections(sections)) {
+    const limit = section.children?.length
+      ? Math.min(...section.children.map((c) => c.startLine))
+      : section.endLine;
+    const own = blocks.filter((b) => b.start != null && b.startLine > section.startLine && b.startLine < limit);
+    if (own.length) {
+      ranges.push({ sectionId: section.id, start: own[0].start, end: own[own.length - 1].end });
+    }
+  }
+  return ranges;
+}
+
 function firstTextIn(node) {
   if (node.nodeType === 3) return node;
   for (let c = node.firstChild; c; c = c.nextSibling) {
@@ -138,6 +158,12 @@ export function createTextMap({ titleEl = null, articleEl, content }) {
     });
   }
 
+  // Each section's own content: the blocks below its heading and before its
+  // first child heading (or the end of the section when it has no children).
+  // Update mode clamps a swipe to one of these, so an update touches one
+  // heading or one section's own text — never a sub-section.
+  const contentRanges = sectionContentRanges(content.sections, blocks);
+
   const BLOCK_SELECTOR = 'p, li, h1, h2, h3, h4, h5, h6, td, th, blockquote, pre, dt, dd, figcaption';
 
   // Editable text for a selection (Update mode prefill): the selected text
@@ -214,6 +240,12 @@ export function createTextMap({ titleEl = null, articleEl, content }) {
     headings,
     editText,
     sectionBounds: (id) => boundsById.get(id) ?? null,
+
+    /** The section's own content span that contains `offset`, if any (update mode clamp). */
+    contentAt(offset) {
+      for (const r of contentRanges) if (offset >= r.start && offset <= r.end) return r;
+      return null;
+    },
 
     /**
      * Rectangles for a span of the offset space, taken text node by text node.

@@ -554,7 +554,7 @@
           {#if mode === 'annotate'}
             <strong>Annotate mode</strong> — swipe over text to select it; a heading selects its whole section. Scrolling is off.
           {:else if mode === 'update'}
-            <strong>Update mode</strong>: swipe over text to choose what to replace; a heading selects its own text; lift to edit. Scrolling is off.
+            <strong>Update mode</strong> — swipe over text to choose what to replace; a heading selects its own text and a swipe stays inside its section; lift to edit. Scrolling is off.
           {:else}
             <strong>Delete mode</strong> — swipe over text to choose what to remove; select a heading to remove its whole section; lift to confirm. Scrolling is off.
           {/if}
@@ -562,7 +562,7 @@
         <button type="button" class="mode-done" onclick={() => (mode = 'read')}>Done</button>
       </div>
     {:else}
-      <p class="gesture-hint">Tap <strong>Annotate</strong> to add a note, <strong>Update</strong> to rewrite a passage, or <strong>Delete</strong> to remove one — then swipe over the text. A heading takes its whole section (Update edits just the heading).</p>
+      <p class="gesture-hint">Tap <strong>Annotate</strong> to add a note, <strong>Update</strong> to rewrite a passage, or <strong>Delete</strong> to remove one — then swipe over the text. A heading takes its whole section (Update edits just the heading, within one section).</p>
     {/if}
   {/if}
 

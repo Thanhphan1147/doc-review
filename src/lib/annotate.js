@@ -25,6 +25,9 @@ const MOVE_PROBES = (() => {
  *   hold, then drag        → word-snapped range selection
  *   a heading              → its whole section in annotate and delete (hold or
  *                            swipe); update edits the heading's own text only
+ *   update mode            → a swipe is clamped to the section it started in:
+ *                            the heading line, or that section's own content
+ *                            (it stops at the next heading — one section a time)
  *   lift                   → onCommit(draft) with the offsets and quote
  *
  * Touch drives it through touch events (the move listener is non-passive so the
@@ -41,7 +44,7 @@ export class Annotator {
     this.onLive = onLive;
     this.onError = onError;
     this.mode = false; // annotate mode: a drag selects at once and the reader does not scroll under the finger
-    this.action = 'annotate'; // 'annotate' | 'delete' — delete expands headings to their whole section
+    this.action = 'annotate'; // 'annotate' | 'update' | 'delete' — see setMode
     this.sectionsById = new Map(flattenSections(content.sections).map((s) => [s.id, s]));
 
     this.state = 'idle'; // idle | pending | selecting
@@ -55,6 +58,7 @@ export class Annotator {
     this.raf = 0;
     this.heading = null;
     this.sectionMode = false;
+    this.clamp = null; // update mode: the content span the drag is confined to
     this.lastGestureEnd = -1e9;
     this.attached = false;
 
@@ -114,7 +118,9 @@ export class Annotator {
    * existing notes. On, swipes select immediately and scrolling waits.
    * `action` ('annotate' | 'update' | 'delete') changes how a selection
    * behaves: annotate and delete take a heading as its whole section; update
-   * edits the heading's own text and keeps edge punctuation (as does delete).
+   * edits the heading's own text and clamps a content swipe to one section's
+   * own content (it never crosses a heading), so one update touches one
+   * section. Update and delete keep edge punctuation.
    */
   setMode(on, action = 'annotate') {
     this.mode = Boolean(on);
@@ -262,9 +268,14 @@ export class Annotator {
       // Update mode edits the heading's own text (rename), never the section.
       this.sectionMode = this.action !== 'update';
       this.heading = heading;
+      this.clamp = null;
     } else {
       this.heading = null;
       this.sectionMode = false;
+      // Update mode never leaves the section the drag started in: a card in
+      // the content is clamped to that section's own content, so the swipe
+      // stops at the next heading (a sub-section included).
+      this.clamp = this.action === 'update' ? this.map.contentAt(caret.offset) : null;
     }
     this._updateLive();
     this._startAutoScroll();
@@ -330,6 +341,9 @@ export class Annotator {
       const { start, end } = this.heading;
       this.focus = Math.min(Math.max(offset, start), end);
       this.anchor = Math.min(Math.max(this.anchor, start), end);
+    } else if (this.clamp) {
+      // Update mode stays inside the section's own content.
+      this.focus = Math.min(Math.max(offset, this.clamp.start), this.clamp.end);
     } else {
       this.focus = offset;
     }
@@ -367,6 +381,10 @@ export class Annotator {
       return { start: heading.sectionStart, end: heading.sectionEnd, section: heading };
     }
     if (heading) return snapRange(text, this.anchor, this.focus, heading.start, heading.end);
+    if (this.clamp) {
+      // An update swipe stops at the edge of the section's content it began in.
+      return snapRange(text, this.anchor, this.focus, this.clamp.start, this.clamp.end, { keepPunctuation: true });
+    }
     let sel = snapRange(text, this.anchor, this.focus, 0, text.length, {
       keepPunctuation: this.action === 'delete' || this.action === 'update',
     });
@@ -422,6 +440,7 @@ export class Annotator {
     this.focus = 0;
     this.heading = null;
     this.sectionMode = false;
+    this.clamp = null;
     if (!sel || sel.end <= sel.start) {
       this.clearLive();
       return;
@@ -453,6 +472,7 @@ export class Annotator {
     this.focus = 0;
     this.heading = null;
     this.sectionMode = false;
+    this.clamp = null;
     this.clearLive();
   }
 

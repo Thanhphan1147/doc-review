@@ -25,7 +25,7 @@ dependencies.
   while scrolling is off, whole-section selections from a heading in annotate/delete, a bottom-sheet
   composer for notes, an editor sheet for replacements or a confirmation sheet for deletions, saved
   highlights in two colours, tap a highlight to edit or delete, a copy button on every section.
-- **Build version.** The app's version and short commit (`v0.4.2 · <short commit>`) sit at the bottom of
+- **Build version.** The app's version and short commit (`v0.4.3 · <short commit>`) sit at the bottom of
   the screen — pinned to the bottom of the sidebar on wide screens, at the end of the page on
   phones and tablets — so a deployed demo can be told apart at a glance. Vite bakes it in from
   `package.json` and `git rev-parse --short HEAD` (or the `VITE_COMMIT_SHA` / `COMMIT_SHA` build
@@ -90,6 +90,14 @@ rollback, rejection events, the diff view — that is the hand-off step.
   delete confirm sheet says so: its title is **Delete this section?**, the reference reads
   `Section · path`, and the note line says the heading and everything under it (sub-sections
   included) will be deleted.
+- **Update mode touches one section at a time.** A swipe in Update mode is clamped to the section
+  it started in. On a heading it stops at the end of the heading line (the heading's own text, no
+  expansion to the section content — that would swallow nested sub-sections when a parent heading
+  is selected). In a section's content it stops at the edge of that section's own content: before
+  the next heading, sub-headings included, so it never flows into another section or a child
+  section. A selection therefore covers either the heading or one section's own text — never
+  both, and never two headings. The live preview is clamped as the finger crosses the edge, and
+  the sheet's quote / prefill reflect exactly the clamped span.
 - **Lifting the finger** opens the note sheet: the quoted passage (or
   `Section · path` for a section note) and a textarea, focused so the keyboard
   opens; the sheet lifts above the keyboard on iOS via `visualViewport` and
@@ -112,7 +120,8 @@ rollback, rejection events, the diff view — that is the hand-off step.
   Refusals from the server — a selection on the title, a selection that starts or ends inside
   formatted text, a stale version — appear in the sheet and leave the head untouched.
 - **Update mode.** The same swipe gestures select the text to replace (live preview in the accent
-  tint), a heading selects its own text, and lifting opens the update sheet instead of the
+  tint), clamped to one heading line or one section's own content (see *Update mode touches one
+  section at a time* above), and lifting opens the update sheet instead of the
   composer: title **Update this text?**, the quoted selection with an accent swatch, a
   **Replacement** textarea pre-filled with the selected content (the visible text — inline
   formatting does not show up as synthetic line breaks), focus in the textarea, **Cancel** and
@@ -299,7 +308,7 @@ npm test           # API tests use a temp stand-in for dist/, so no build is nee
 npm run build      # the client build; CI runs this before the tests
 ```
 
-111 tests on the Node test runner: section extraction (nesting, setext, fences,
+115 tests on the Node test runner: section extraction (nesting, setext, fences,
 front matter, duplicates, sources), the version store (import, register,
 conflicts, mirrors, re-init warnings, recent versions, annotations and their
 head-version lock), the HTTP API (shapes, 404/409/400 codes, ETag/304, SPA
@@ -312,9 +321,12 @@ history, notes locked after a delete), and updates (`update.test.js`: plain,
 whole-paragraph, bold, code, link, list, ATX/setext heading rename, fence,
 blockquote, multi-line and multi-block replacements, refusals — plus
 `update.api.test.js`: 201/409/400/422/404 paths, update versions and stale ids,
-mirror rewritten, old version kept, notes locked after an update), and static
+mirror rewritten, old version kept, notes locked after an update), static
 serving (`static.test.js`: `index.html` revalidates on every load, hashed
-`/assets/*` files are immutable, missing bundles 404 instead of answering HTML).
+`/assets/*` files are immutable, missing bundles 404 instead of answering HTML),
+and update clamping (`content-range.test.js`: a section's own content runs up to
+its first child heading, a parent with only sub-headings has no content range,
+a parent's own intro is clamped before its children, no range covers a heading).
 
 ## Demo data
 
