@@ -1,4 +1,5 @@
 <script>
+  import { untrack } from 'svelte';
   import { api, ApiError } from './api.js';
   import { app } from './state.svelte.js';
   import { docUrl, flattenSections, fmtDateTime, scrollToSection } from './format.js';
@@ -37,10 +38,30 @@
   let updating = $state(false);
   let updateError = $state(null);
   let markingReady = $state(false);
+  // Edit mode stages changes locally: `draft` is the working copy previews are
+  // stacked on, and nothing is stored until it is committed as one version.
+  let draft = $state.raw(null);
+  let committing = $state(false);
+  let keepModeAfterSwap = null; // 'annotate' when a commit has to land in Annotate mode
 
   const slug = $derived(encodeURIComponent(content.slug));
-  const ts = $derived(content.titleSection);
-  const allSections = $derived(flattenSections(content.sections));
+  // What the reader shows: the staged edit draft while there is one, else the head content.
+  const view = $derived(
+    draft
+      ? {
+          ...content,
+          markdown: draft.markdown,
+          html: draft.html,
+          sections: draft.sections,
+          titleSection: draft.titleSection,
+          title: draft.title ?? content.title,
+        }
+      : content,
+  );
+  const pendingCount = $derived(draft ? draft.notes.length : 0);
+  const isEditing = $derived(mode === 'update' || mode === 'delete');
+  const ts = $derived(view.titleSection);
+  const allSections = $derived(flattenSections(view.sections));
   const tocItems = $derived(allSections.filter((s) => !s.isTitle));
   const isReady = $derived(Boolean(content.ready));
   const readyAt = $derived(content.readyAt ?? null);
@@ -53,13 +74,14 @@
   // The text map and the gesture engine are built once the article HTML is in the DOM.
   $effect(() => {
     if (!rootEl || !proseEl) return;
-    const m = createTextMap({ titleEl, articleEl: proseEl, content });
+    const shown = view;
+    const m = createTextMap({ titleEl, articleEl: proseEl, content: shown });
     map = m;
-    injectCopyButtons(proseEl, content);
+    injectCopyButtons(proseEl, shown);
     const inst = new Annotator({
       root: rootEl,
       map: m,
-      content,
+      content: shown,
       enabled: content.isHead,
       onCommit: (draft) => {
         if (mode === 'delete') openDelete(draft);
@@ -74,6 +96,10 @@
       },
     });
     inst.attach();
+    // A staged preview replaces what is shown, so the engine is rebuilt; put it
+    // back in the mode the reader is in (edit or annotate) right away.
+    const startMode = untrack(() => mode);
+    inst.setMode(startMode !== 'read', startMode);
     engine = inst;
     rootEl.addEventListener('click', onRootClick);
     return () => {
@@ -90,13 +116,20 @@
     engine?.setMode(on, mode);
   });
 
-  // A new head arriving in place (an edit saved or a rollback) lands in read
-  // mode with no leftover preview.
+  // A new head arriving from outside (a commit landing, a rollback) clears any
+  // staged draft and lands in read mode — unless the commit came from Annotate.
   $effect(() => {
     void content.versionId;
-    mode = 'read';
+    draft = null;
     liveInfo = null;
     engine?.clearLive();
+    if (keepModeAfterSwap) {
+      const next = keepModeAfterSwap;
+      keepModeAfterSwap = null;
+      mode = next;
+    } else {
+      mode = 'read';
+    }
   });
 
   // The version / Annotate / History row sticks to the top of the sheet while
@@ -141,6 +174,7 @@
       }
     };
     for (const a of app.annotations) {
+      if (draft) break; // a staged draft has different text: saved marks do not line up
       if (a.kind === 'section') {
         const bounds = a.sectionId ? m.sectionBounds(a.sectionId) : null;
         if (bounds) add(bounds.start, bounds.end, 'sec');
@@ -174,6 +208,17 @@
     };
   });
 
+  // A staged edit session lives only in this tab: warn before it is thrown away.
+  $effect(() => {
+    if (!draft) return;
+    const warn = (e) => {
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', warn);
+    return () => window.removeEventListener('beforeunload', warn);
+  });
+
   /* ---------- copy buttons ---------- */
 
   function injectCopyButtons(articleEl, content) {
@@ -194,7 +239,7 @@
   function sectionSource(id) {
     const s = allSections.find((x) => x.id === id);
     if (!s) return null;
-    const lines = content.markdown.replace(/\r\n?/g, '\n').split('\n');
+    const lines = view.markdown.replace(/\r\n?/g, '\n').split('\n');
     return lines.slice(s.startLine, Math.min(s.endLine, lines.length)).join('\n');
   }
 
@@ -241,6 +286,7 @@
     }
     const inst = engine;
     if (!inst || inst.recentGesture()) return;
+    if (draft) return; // saved notes sit on the stored head; the draft has its own text
     const hit = inst.locate(e.clientX, e.clientY);
     if (!hit) return;
 
@@ -357,8 +403,93 @@
 
   /* ---------- modes ---------- */
 
-  function setMode(next) {
-    mode = mode === next ? 'read' : next;
+  function applyPreview(res) {
+    draft = {
+      baseVersionId: draft?.baseVersionId ?? content.versionId,
+      markdown: res.markdown,
+      html: res.html,
+      sections: res.sections,
+      titleSection: res.titleSection,
+      title: res.title ?? content.title,
+      notes: [...(draft?.notes ?? []), res.note],
+    };
+  }
+
+  function describeCommitError(err) {
+    if (err instanceof ApiError) {
+      if (err.status === 0) return 'The server could not be reached. Your changes are still pending — try Commit again.';
+      if (err.code === 'version_conflict') return 'The document moved on while you were editing. Discard your changes and reload to edit the latest version.';
+      return err.message;
+    }
+    return 'Something went wrong while committing your changes.';
+  }
+
+  // Edit mode → read (or annotate): every staged delete and update lands as one version.
+  async function commitPending(then = 'read') {
+    if (committing) return false;
+    if (!draft || !draft.notes.length) {
+      draft = null;
+      engine?.clearLive();
+      liveInfo = null;
+      mode = then;
+      return true;
+    }
+    committing = true;
+    try {
+      const n = draft.notes.length;
+      const note = n === 1 ? draft.notes[0] : `Edited (${n}): ${draft.notes.join('; ')}`;
+      const res = await api.commitEdits(content.slug, { baseId: draft.baseVersionId, markdown: draft.markdown, note });
+      const id = res.version.id;
+      const pruned = res.pruned?.length ?? 0;
+      draft = null;
+      engine?.clearLive();
+      liveInfo = null;
+      if (then === 'annotate') keepModeAfterSwap = 'annotate';
+      toast(
+        `Committed ${n} change${n === 1 ? '' : 's'} as ${id}${pruned ? ` — ${pruned} old version${pruned === 1 ? '' : 's'} pruned` : ''}`,
+      );
+      await swapHeadInPlace();
+      if (then === 'annotate') mode = 'annotate';
+      return true;
+    } catch (err) {
+      toast(describeCommitError(err));
+      return false;
+    } finally {
+      committing = false;
+    }
+  }
+
+  function discardPending() {
+    if (!draft || committing) return;
+    const n = draft.notes.length;
+    draft = null;
+    engine?.clearLive();
+    liveInfo = null;
+    mode = isEditing ? 'read' : mode;
+    toast(`Discarded ${n} change${n === 1 ? '' : 's'}`);
+  }
+
+  async function setMode(next) {
+    const target = mode === next ? 'read' : next;
+    if (target === mode) return;
+    const leavingEdit = isEditing && target !== 'update' && target !== 'delete';
+    if (leavingEdit && pendingCount > 0) {
+      // Going to Annotate (or leaving edit mode) commits the staged edits first.
+      await commitPending(target === 'annotate' ? 'annotate' : 'read');
+      return;
+    }
+    if (target === 'read' || target === 'annotate') draft = null;
+    engine?.clearLive();
+    liveInfo = null;
+    mode = target;
+  }
+
+  // The Done button: only shown when nothing is pending (pending edits offer Commit/Discard).
+  function finishMode() {
+    draft = null;
+    engine?.clearLive();
+    liveInfo = null;
+    mode = 'read';
   }
 
   // Swap the new head in place after an edit so the reading position is kept.
@@ -430,11 +561,10 @@
 
   function describeUpdateError(err) {
     if (err instanceof ApiError) {
-      if (err.status === 0) return 'The server could not be reached. Nothing was saved.';
-      if (err.code === 'version_conflict') return 'This version is no longer current. Reload the document to update the latest version.';
+      if (err.status === 0) return 'The server could not be reached. This change was not applied.';
       return err.message;
     }
-    return 'Something went wrong while saving the update.';
+    return 'Something went wrong while applying the update.';
   }
 
   async function confirmUpdate(text) {
@@ -442,18 +572,18 @@
     updating = true;
     updateError = null;
     try {
-      const res = await api.updateText(content.slug, {
-        versionId: content.versionId,
+      const base = draft ?? content;
+      const res = await api.editPreview(content.slug, {
+        markdown: base.markdown,
+        kind: 'update',
         start: updateDraft.start,
         end: updateDraft.end,
         text,
       });
+      applyPreview(res);
       engine?.clearLive();
       liveInfo = null;
       updateDraft = null;
-      mode = 'read';
-      toast(`Updated: ${res.version.id} is current`);
-      await swapHeadInPlace();
     } catch (err) {
       updateError = describeUpdateError(err);
     } finally {
@@ -483,11 +613,10 @@
 
   function describeDeleteError(err) {
     if (err instanceof ApiError) {
-      if (err.status === 0) return 'The server could not be reached. Nothing was deleted.';
-      if (err.code === 'version_conflict') return 'This version is no longer current. Reload the document to delete from the latest version.';
+      if (err.status === 0) return 'The server could not be reached. This change was not applied.';
       return err.message;
     }
-    return 'Something went wrong while deleting.';
+    return 'Something went wrong while applying the deletion.';
   }
 
   async function confirmDelete() {
@@ -495,17 +624,17 @@
     deleting = true;
     deleteError = null;
     try {
-      const res = await api.deleteText(content.slug, {
-        versionId: content.versionId,
+      const base = draft ?? content;
+      const res = await api.editPreview(content.slug, {
+        markdown: base.markdown,
+        kind: 'delete',
         start: deleteDraft.start,
         end: deleteDraft.end,
       });
+      applyPreview(res);
       engine?.clearLive();
       liveInfo = null;
       deleteDraft = null;
-      mode = 'read';
-      toast(`Deleted — ${res.version.id} is current`);
-      await swapHeadInPlace();
     } catch (err) {
       deleteError = describeDeleteError(err);
     } finally {
@@ -530,13 +659,13 @@
         bind:this={titleEl}
         data-section={ts?.id}
         data-line={ts ? `${ts.startLine}-${ts.endLine}` : undefined}
-      >{content.title}</h1>
+      >{view.title}</h1>
       {#if ts}
         <button
           type="button"
           class="copy-btn title-copy"
           data-section={ts.id}
-          aria-label={`Copy section: ${content.title}`}
+          aria-label={`Copy section: ${view.title}`}
         >{@html ICON_COPY}</button>
       {/if}
     </div>
@@ -598,15 +727,34 @@
           {#if mode === 'annotate'}
             <strong>Annotate mode</strong> — swipe over text to select it; a heading selects its whole section. Scrolling is off.
           {:else if mode === 'update'}
-            <strong>Update mode</strong> — swipe over text to choose what to replace; a heading selects its own text and a swipe stays inside its section; lift to edit. Scrolling is off.
+            <strong>Edit mode</strong> — swipe over text to replace it; a heading selects its own line, inside one section.
+            {#if pendingCount}
+              {pendingCount} change{pendingCount === 1 ? '' : 's'} pending: Commit (or Annotate) saves them as one version.
+            {:else}
+              Scrolling is off.
+            {/if}
           {:else}
-            <strong>Delete mode</strong> — swipe over text to choose what to remove; select a heading to remove its whole section; lift to confirm. Scrolling is off.
+            <strong>Edit mode</strong> — swipe over text to remove it; a heading selects its whole section.
+            {#if pendingCount}
+              {pendingCount} change{pendingCount === 1 ? '' : 's'} pending: Commit (or Annotate) saves them as one version.
+            {:else}
+              Scrolling is off.
+            {/if}
           {/if}
         </span>
-        <button type="button" class="mode-done" onclick={() => (mode = 'read')}>Done</button>
+        {#if isEditing && pendingCount > 0}
+          <span class="mode-actions">
+            <button type="button" class="mode-done" onclick={discardPending} disabled={committing}>Discard</button>
+            <button type="button" class="mode-done mode-commit" onclick={() => commitPending('read')} disabled={committing}>
+              {committing ? 'Committing…' : `Commit ${pendingCount}`}
+            </button>
+          </span>
+        {:else}
+          <button type="button" class="mode-done" onclick={finishMode}>Done</button>
+        {/if}
       </div>
     {:else}
-      <p class="gesture-hint">Tap <strong>Annotate</strong> to add a note, <strong>Update</strong> to rewrite a passage, or <strong>Delete</strong> to remove one — then swipe over the text. A heading takes its whole section (Update edits just the heading, within one section).</p>
+      <p class="gesture-hint">Tap <strong>Annotate</strong> to add a note, or <strong>Update</strong> / <strong>Delete</strong> to edit the text. Edits stack up in edit mode — press <strong>Commit</strong> (or go to Annotate) to save them as one new version; a heading takes its whole section in Annotate and Delete, while Update edits just the heading, within one section.</p>
     {/if}
   {/if}
 
@@ -633,7 +781,7 @@
   {/if}
 
   <div class="reader-grid">
-    <article class="prose" id="doc-content" aria-label={content.title} bind:this={proseEl}>{@html content.html}</article>
+    <article class="prose" id="doc-content" aria-label={view.title} bind:this={proseEl}>{@html view.html}</article>
     <nav class="toc" aria-label="Contents">
       <p class="toc-title">Contents</p>
       {#if tocItems.length}

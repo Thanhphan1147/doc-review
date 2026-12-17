@@ -14,7 +14,7 @@ The UI is a **Svelte 5** single-page app (runes, no SvelteKit) built with
 `src/app.css`; the server is Express 5 + markdown-it, no other runtime
 dependencies.
 
-## What exists today (steps 1–7)
+## What exists today (steps 1–8)
 
 - **Reader.** Document list with section and word counts and a latest-version
   column; a reading view with a contents rail on wide screens and a Contents
@@ -25,7 +25,10 @@ dependencies.
   while scrolling is off, whole-section selections from a heading in annotate/delete, a bottom-sheet
   composer for notes, an editor sheet for replacements or a confirmation sheet for deletions, saved
   highlights in two colours, tap a highlight to edit or delete, a copy button on every section.
-- **Build version.** The app's version and short commit (`v0.8.0 · <short commit>`) sit at the bottom of
+- **Edit mode** (below): Update and Delete stage edits on a local draft (`POST /api/docs/:slug/edit-preview`,
+  nothing stored) — as many as you like — and **Commit**, switching to Annotate, or leaving edit mode
+  squashes the whole session into one new version (`POST /api/docs/:slug/commits`).
+- **Build version.** The app's version and short commit (`v0.9.0 · <short commit>`) sit at the bottom of
   the screen — pinned to the bottom of the sidebar on wide screens, at the end of the page on
   phones and tablets — so a deployed demo can be told apart at a glance. Vite bakes it in from
   `package.json` and `git rev-parse --short HEAD` (or the `VITE_COMMIT_SHA` / `COMMIT_SHA` build
@@ -37,7 +40,8 @@ dependencies.
   `registerVersion()` appends a snapshot, moves the head, clears the ready flag
   and rejects a stale base with `409`; the HTTP routes that register a version
   are `POST /api/docs/:slug/updates` and `POST /api/docs/:slug/deletions`
-  (reviewer edits, below) and `POST /api/docs/:slug/versions` (an agent's own
+  (one-shot API edits, below), `POST /api/docs/:slug/commits` (an edit-mode
+  session, below) and `POST /api/docs/:slug/versions` (an agent's own
   version, below). `registerAgentVersion()` wraps it with the agent-facing
   checks, and `rollback()` moves the head pointer back to an earlier snapshot
   and records a `rollback` event in `events.json`.
@@ -191,6 +195,51 @@ curl -s localhost:3080/api/docs/release-0-4-draft/rejections
   `init`, and any document already over the limit is trimmed once then with a warning in
   the startup warnings list.
 
+## Edit mode: stage edits, commit once
+
+- **One session, many edits.** **Update** and **Delete** both open the same edit session
+  (the mode bar reads **Edit mode**). Entering either and switching between them keeps
+  what is staged, so a reviewer can delete and replace as many passages as they like
+  without a version being created per edit. The reader shows the staged draft — its
+  rendered HTML, sections and table of contents all follow the draft — and the head on
+  the server does not move until the session is committed.
+- **Previews only.** Each applied update or deletion posts the draft markdown, the
+  operation and the selection's offsets to `POST /api/docs/:slug/edit-preview`. The
+  server applies the same `applyUpdate` / `applyDeletion` mapping as the one-shot
+  endpoints (so clamping, formatting edge rules and refusals are identical), renders the
+  result with markdown-it and answers `{markdown, html, title, titleSection, sections,
+  words, lineCount, quote, text?, note}`. Nothing is written: no snapshot, no
+  `meta.json` change, no ready-flag change, no version. Refusals (`422 cannot_update`,
+  `cannot_delete`) show in the sheet and leave the draft as it was.
+- **The edit bar.** With nothing pending, the bar explains the mode and offers **Done**
+  (leaves to read mode). Once a change is staged it shows the count — *N changes
+  pending: Commit (or Annotate) saves them as one version* — and offers **Discard**
+  (drops the draft, no store change, toast) and **Commit N**. The bar wraps on narrow
+  phones so the two buttons stay reachable.
+- **Committing.** **Commit** posts `{baseId, markdown, note}` to
+  `POST /api/docs/:slug/commits`; the server checks `baseId` is still the head
+  (`409 version_conflict`), refuses markdown identical to the head (`422 cannot_commit`),
+  and registers the draft as one new version through `registerVersion` (so retention,
+  mirror rewrite, ready-flag clearing and numbering behave like any other version).
+  The note is the single edit's own note when one change was staged
+  (`Updated: “old” → “new”` / `Deleted: “…”`), or `Edited (N): <note>; <note>; …` for
+  several (cut to 300 characters with an ellipsis). The reader swaps the new head in
+  place, lands in read mode and toasts `Committed N changes as vN` (naming pruned
+  versions if the retention limit trimmed any).
+- **Leaving through Annotate.** Switching to **Annotate** with staged changes commits
+  them as a single version first and lands in Annotate mode on the new head; toggling
+  the active tool off (or leaving edit mode any other way with pending edits) does the
+  same and lands in read mode. A failed commit (stale base, network) leaves the draft
+  in place and toasts why.
+- **Notes and marks while drafting.** Saved notes stay on the stored head version; while
+  a draft differs from it their highlight boxes and tap-to-reopen are hidden, because
+  their offsets no longer match the text. The draft lives only in the tab — a
+  `beforeunload` warning guards against closing the page mid-session — and a new head
+  arriving from outside (rollback, another tab, agent) clears it.
+- **The one-shot endpoints stay.** `POST /api/docs/:slug/deletions` and
+  `POST /api/docs/:slug/updates` still apply an edit and register the next version
+  immediately for API clients; the reader no longer calls them.
+
 ## Annotate, update and delete modes
 
 - **The mode buttons.** The head version's reader carries **Annotate**, **Update** and **Delete**
@@ -247,33 +296,33 @@ curl -s localhost:3080/api/docs/release-0-4-draft/rejections
   gesturing touch cannot dismiss the sheet or press a button by accident.
 - **Delete mode.** The same gestures select, but the live preview is tinted red and lifting the
   finger opens a confirmation sheet instead of the composer: the quoted passage (or
-  `Section · path`) with a red swatch, a line saying what will go and which version keeps its
-  notes, focus on **Cancel**, and a red **Delete**. Delete-mode selections keep the punctuation
-  the finger covered (a sentence-ending `.` is part of the selection, not trimmed off), and a
-  partial edit that leaves only punctuation behind drops the block instead of leaving a stray
-  `.` in the document. Confirming calls `POST /api/docs/:slug/deletions` with the head
-  version and the selection's offsets; the server removes that text from the markdown, registers
-  the next version and returns it; the reader swaps the new head in place (same scroll position),
-  ends delete mode, and toasts `Deleted — vN is current`. The version strip and History gain the
-  new version (its note starts `Deleted: “…”`), and the old version keeps its text and its notes.
+  `Section · path`) with a red swatch, a line saying what will go from the edit draft and which
+  version keeps its notes, focus on **Cancel**, and a red **Delete**. Delete-mode selections keep
+  the punctuation the finger covered (a sentence-ending `.` is part of the selection, not trimmed
+  off), and a partial edit that leaves only punctuation behind drops the block instead of leaving
+  a stray `.` in the document. Confirming calls `POST /api/docs/:slug/edit-preview` with the draft
+  markdown, `kind: 'delete'` and the selection's offsets; the server applies the deletion in memory
+  and returns the new markdown, its rendered HTML and sections, and the `Deleted: “…”` note; the
+  reader swaps the draft in place and shows it as pending in the edit bar. Nothing is stored until
+  **Commit** (or Annotate) registers the whole session as one version (see *Edit mode* above).
   Refusals from the server — a selection on the title, a selection that starts or ends inside
-  formatted text, a stale version — appear in the sheet and leave the head untouched.
+  formatted text — appear in the sheet and leave the draft untouched.
 - **Update mode.** The same swipe gestures select the text to replace (live preview in the accent
   tint), clamped to one heading line or one section's own content (see *Update mode touches one
   section at a time* above), and lifting opens the update sheet instead of the
   composer: title **Update this text?**, the quoted selection with an accent swatch, a
   **Replacement** textarea pre-filled with the selected content (the visible text — inline
   formatting does not show up as synthetic line breaks), focus in the textarea, **Cancel** and
-  **Save update** (disabled when empty — use Delete mode to remove a passage). Confirming calls
-  `POST /api/docs/:slug/updates` with the head version, the selection's offsets and the edited
-  text; the server replaces the selected source span with the text (inside one block it keeps the
-  block's own syntax — `## `, list/quote markers, fences, surrounding `**`/backticks — and
-  refuses edits that start or end inside formatted text and reach beyond it; across blocks it
-  replaces the whole span), registers the next version with the note `Updated: “old” → “new”` and
-  returns it. The reader swaps the new head in place (same scroll position), leaves the mode and
-  toasts `Updated — vN is current`; the old version keeps its text and its notes, and History
-  gains the new version. Refusals (title, formatted edge, unchanged text, stale version) show
-  their message in the sheet and leave the head untouched.
+  **Apply update** (disabled when empty — use Delete mode to remove a passage). Applying calls
+  `POST /api/docs/:slug/edit-preview` with the draft markdown, `kind: 'update'`, the selection's
+  offsets and the edited text; the server replaces the selected source span with the text (inside
+  one block it keeps the block's own syntax — `## `, list/quote markers, fences, surrounding
+  `**`/backticks — and refuses edits that start or end inside formatted text and reach beyond it;
+  across blocks it replaces the whole span) and returns the new markdown, its rendered HTML and
+  sections, and the `Updated: “old” → “new”` note without storing anything. The reader swaps the
+  draft in place and counts it in the edit bar; the version is written when the session is
+  committed (see *Edit mode* above). Refusals (title, formatted edge, unchanged text) show their
+  message in the sheet and leave the draft untouched.
 - **Marks.** Saved notes and the live swipe preview are both painted as a layer
   of tinted boxes over the text (`.mark-layer`, rebuilt from
   `Range.getClientRects()` and placed relative to the reader, so they scroll
@@ -402,8 +451,10 @@ deleted).
 | PATCH | `/api/docs/:slug/annotations/:id` | `{annotation}`. Body `{comment}` |
 | DELETE | `/api/docs/:slug/annotations/:id` | `{id}` |
 | GET | `/api/docs/:slug/events` | `{events: [{id, type: "rollback", at, from, fromNote, to, reason, by}]}` — rollback events, oldest first |
-| POST | `/api/docs/:slug/deletions` | `201 {version, doc, pruned, notesRemoved, deletion}` + `Location` — removes the selected text from the head version and registers the next version. Body `{versionId, start, end}` |
-| POST | `/api/docs/:slug/updates` | `201 {version, doc, pruned, notesRemoved, update}` + `Location` — replaces the selected text in the head version with `text` and registers the next version. Body `{versionId, start, end, text}` |
+| POST | `/api/docs/:slug/deletions` | `201 {version, doc, pruned, notesRemoved, deletion}` + `Location` — one-shot API edit: removes the selected text from the head version and registers the next version immediately. Body `{versionId, start, end}` |
+| POST | `/api/docs/:slug/updates` | `201 {version, doc, pruned, notesRemoved, update}` + `Location` — one-shot API edit: replaces the selected text in the head version with `text` and registers the next version immediately. Body `{versionId, start, end, text}` |
+| POST | `/api/docs/:slug/edit-preview` | `{slug, kind, markdown, html, title, titleSection, sections, words, lineCount, quote, text, note}` — edit mode: applies one delete or update to the posted draft `markdown` in memory (body `{markdown, kind: "delete"|"update", start, end, text?}`) and returns the new markdown, its render and the history note; nothing is stored and no version is made. `400 invalid_edit` / `invalid_update`, `422 cannot_delete` / `cannot_update` / `cannot_edit`, `404 doc_not_found` |
+| POST | `/api/docs/:slug/commits` | `201 {version, doc, pruned, notesRemoved}` + `Location` — edit mode: registers the staged draft as one version on top of the head. Body `{baseId, markdown, note?}`; `400 invalid_version` / `invalid_markdown` / `invalid_note`, `409 version_conflict`, `422 cannot_commit`, `404 doc_not_found` |
 | GET | `/api/docs/:slug/ready` | `{ready, readyAt, headVersionId, annotationCount}` — `Cache-Control: no-store` + `ETag`; send `If-None-Match` for a `304` |
 | POST | `/api/docs/:slug/ready` | `{ready, readyAt, headVersionId, annotationCount}` — marks the head ready for review. Body `{versionId?}` (default head); stale version `409 version_conflict`; idempotent |
 | POST | `/api/docs/:slug/versions` | `201 {version, doc, pruned, notesRemoved}` + `Location` — an agent-registered version. Body `{baseId, markdown, note?}`; `400 invalid_version` / `invalid_markdown` / `invalid_note`, `409 version_conflict`, `422 cannot_register` |
@@ -483,7 +534,7 @@ src/           main.js · App.svelte · app.css (plain CSS, design tokens)
 public/fonts/  IBM Plex Sans + IBM Plex Mono (self-hosted, copied to dist/ by Vite)
 index.html · vite.config.js
 docs/          three sample markdown files
-test/          markdown.test.js · store.test.js · api.test.js · snap.test.js · delete.test.js · deletion.api.test.js · update.test.js · update.api.test.js · content-range.test.js · static.test.js · handoff.test.js · handoff.api.test.js · lifecycle.test.js · lifecycle.api.test.js · summary.test.js · retention.test.js · retention.api.test.js (node --test)
+test/          markdown.test.js · store.test.js · api.test.js · snap.test.js · delete.test.js · deletion.api.test.js · update.test.js · update.api.test.js · content-range.test.js · static.test.js · handoff.test.js · handoff.api.test.js · lifecycle.test.js · lifecycle.api.test.js · summary.test.js · retention.test.js · retention.api.test.js · edits.test.js · edits.api.test.js (node --test)
 Dockerfile (multi-stage: Vite build → runtime image) · docker-compose.yml (web + nginx) · docker/nginx.conf · docker/nginx.Dockerfile · .github/workflows/ci.yml
 ```
 
@@ -494,7 +545,7 @@ npm test           # API tests use a temp stand-in for dist/, so no build is nee
 npm run build      # the client build; CI runs this before the tests
 ```
 
-155 tests on the Node test runner: section extraction (nesting, setext, fences,
+163 tests on the Node test runner: section extraction (nesting, setext, fences,
 front matter, duplicates, sources), the version store (import, register,
 conflicts, mirrors, re-init warnings, recent versions, annotations and their
 head-version lock), the HTTP API (shapes, 404/409/400 codes, ETag/304, SPA
@@ -537,7 +588,14 @@ documents alone, `init` fills the default for an older store and trims what is
 over it, lowering a limit prunes at once, the head survives a limit of 1 and a
 rollback, bad limits are refused — plus `retention.api.test.js`: `PATCH
 /api/docs/:slug` 200/400/404, `keepVersions` in the list, the metadata and the
-content, `pruned` reported by registrations).
+content, `pruned` reported by registrations), and edit mode (`edits.test.js`:
+previews stack deletes and updates without writing a snapshot, a version or
+clearing the ready flag; preview refusals mirror the real edits; `commitEdits`
+turns the stacked draft into one version with the combined `Edited (N): …`
+note, clears ready and still honours retention; a stale base, blank/identical
+markdown, bad note and unknown doc are refused — plus `edits.api.test.js`:
+`POST /edit-preview` shape and validation, `POST /commits` 201 + Location,
+stale base 409 with nothing changed, identical copy 422, unknown doc 404).
 
 ## Demo data
 

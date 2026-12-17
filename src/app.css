@@ -720,9 +720,10 @@ a {
 
 .mode-bar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: 8px 12px;
   margin: 10px 0 0;
   padding: 8px 12px;
   border: 1px solid var(--border);
@@ -733,8 +734,20 @@ a {
   line-height: 1.45;
 }
 
+.mode-bar > span:first-child {
+  flex: 1 1 200px;
+  min-width: 0;
+}
+
 .mode-bar strong {
   font-weight: 600;
+}
+
+.mode-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
 }
 
 .mode-done {
@@ -751,6 +764,21 @@ a {
 
 .mode-done:hover {
   border-color: var(--muted);
+}
+
+.mode-done:disabled {
+  opacity: 0.6;
+}
+
+.mode-commit {
+  border-color: var(--text);
+  background: var(--text);
+  color: #fff;
+}
+
+.mode-commit:hover {
+  border-color: var(--text);
+  background: var(--text);
 }
 
 /* The version / Annotate / History row anchors to the top of the sheet once the
