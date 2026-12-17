@@ -5,13 +5,14 @@
   import { handleNav, parseRoute } from './lib/router.js';
   import { flattenSections, scrollToSection } from './lib/format.js';
   import { ICON_CLOSE } from './lib/icons.js';
-  import { toastState } from './lib/toast.svelte.js';
+  import { toast, toastState } from './lib/toast.svelte.js';
   import Sidebar from './lib/Sidebar.svelte';
   import Topbar from './lib/Topbar.svelte';
   import DocList from './lib/DocList.svelte';
   import Reader from './lib/Reader.svelte';
   import StateBlock from './lib/StateBlock.svelte';
   import HistoryList from './lib/HistoryList.svelte';
+  import RollbackSheet from './lib/RollbackSheet.svelte';
   import TocList from './lib/TocList.svelte';
   import SkeletonList from './lib/SkeletonList.svelte';
   import SkeletonReader from './lib/SkeletonReader.svelte';
@@ -19,6 +20,9 @@
   let seq = 0;
   let sheetEl = $state(null);
   let dialogEl = $state(null);
+  let rollbackDraft = $state(null);
+  let rollingBack = $state(false);
+  let rollbackError = $state(null);
 
   const route = $derived(app.route);
   const modalType = $derived(app.modal?.type ?? null);
@@ -51,6 +55,7 @@
     if (r.name === 'list') {
       app.doc = { status: 'idle', content: null, error: null, slug: null, version: null };
       app.annotations = [];
+      app.events = [];
       app.list = { status: 'loading', error: null };
       document.title = 'Documents · doc-review';
       try {
@@ -68,8 +73,9 @@
     } else if (r.name === 'doc') {
       app.doc = { status: 'loading', content: null, error: null, slug: r.slug, version: r.version };
       app.annotations = [];
+      app.events = [];
       document.title = `${r.slug} · doc-review`;
-      const [docsRes, contentRes, annotationsRes] = await Promise.all([
+      const [docsRes, contentRes, annotationsRes, eventsRes] = await Promise.all([
         app.docs ? Promise.resolve({ docs: app.docs, recent: app.recent }) : api.docs().catch(() => null),
         api.content(r.slug, r.version).then(
           (c) => ({ ok: true, c }),
@@ -79,9 +85,14 @@
           (x) => x.annotations,
           () => [],
         ),
+        api.events(r.slug).then(
+          (x) => x.events ?? [],
+          () => [],
+        ),
       ]);
       if (mySeq !== seq) return;
       app.annotations = annotationsRes;
+      app.events = eventsRes;
       if (docsRes) {
         app.docs = docsRes.docs;
         app.recent = docsRes.recent || [];
@@ -102,6 +113,7 @@
     } else {
       app.doc = { status: 'idle', content: null, error: null, slug: null, version: null };
       app.annotations = [];
+      app.events = [];
       app.list = { status: 'idle', error: null };
       document.title = 'Page not found · doc-review';
     }
@@ -118,6 +130,69 @@
     app.modal = null;
     await tick();
     scrollToSection(id);
+  }
+
+  /* ---------- rollback (reject the head, restore an earlier version) ---------- */
+
+  function describeRollbackError(err) {
+    if (err instanceof ApiError) {
+      if (err.status === 0) return 'The server could not be reached. Nothing was rolled back.';
+      if (err.code === 'version_conflict') return 'This version is no longer current. Reload the document to roll back the latest version.';
+      return err.message;
+    }
+    return 'Something went wrong while rolling back.';
+  }
+
+  async function startRollback(version) {
+    const content = app.doc.content;
+    if (!content?.isHead) return;
+    app.modal = null;
+    rollbackError = null;
+    await tick();
+    rollbackDraft = {
+      from: { id: content.versionId, note: content.note ?? null, annotationCount: app.annotations.length },
+      to: { id: version.id, note: version.note ?? null },
+    };
+  }
+
+  function closeRollback() {
+    rollbackDraft = null;
+    rollbackError = null;
+  }
+
+  async function confirmRollback(reason) {
+    if (!rollbackDraft || rollingBack) return;
+    const content = app.doc.content;
+    if (!content) return;
+    rollingBack = true;
+    rollbackError = null;
+    try {
+      const res = await api.rollback(content.slug, {
+        versionId: content.versionId,
+        toVersionId: rollbackDraft.to.id,
+        reason,
+      });
+      rollbackDraft = null;
+      // Show the restored head in place, with its notes and the activity record.
+      const next = await api.content(content.slug);
+      const [anns, evs, list] = await Promise.all([
+        api.annotations(content.slug, 'head').catch(() => ({ annotations: [] })),
+        api.events(content.slug).catch(() => ({ events: app.events })),
+        api.docs().catch(() => null),
+      ]);
+      app.annotations = anns.annotations ?? [];
+      app.events = evs.events ?? [];
+      if (list) {
+        app.docs = list.docs;
+        app.recent = list.recent || [];
+      }
+      app.doc = { ...app.doc, status: 'ready', content: next, error: null, version: null };
+      toast(`Rolled back to ${res.event.to} — ${res.event.from} stays in history`);
+    } catch (err) {
+      rollbackError = describeRollbackError(err);
+    } finally {
+      rollingBack = false;
+    }
   }
 
   $effect(() => {
@@ -200,7 +275,12 @@
     </div>
     <div class="modal-body">
       {#if modalType === 'history' && app.doc.content}
-        <HistoryList content={app.doc.content} />
+        <HistoryList
+          content={app.doc.content}
+          events={app.events}
+          canRollback={app.doc.content.isHead}
+          onrollback={startRollback}
+        />
       {:else if modalType === 'toc'}
         {#if modalToc.length}
           <TocList items={modalToc} onpick={pickFromModal} />
@@ -211,5 +291,16 @@
     </div>
   {/if}
 </dialog>
+
+{#if rollbackDraft}
+  <RollbackSheet
+    from={rollbackDraft.from}
+    to={rollbackDraft.to}
+    busy={rollingBack}
+    error={rollbackError}
+    onconfirm={confirmRollback}
+    onclose={closeRollback}
+  />
+{/if}
 
 <div class="toast" class:is-on={toastState.on} role="status" aria-live="polite">{toastState.text}</div>

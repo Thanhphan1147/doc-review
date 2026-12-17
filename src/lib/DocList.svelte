@@ -42,6 +42,7 @@
                 </span>
               </span>
               <span class="doc-row-end">
+                {#if d.ready}<span class="pill pill-positive">Ready</span>{/if}
                 <span class="doc-row-v">{d.headVersionId}</span>
                 <span class="doc-row-date">{fmtDate(d.updatedAt)}</span>
               </span>

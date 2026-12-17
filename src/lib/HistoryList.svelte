@@ -2,9 +2,10 @@
   import { docUrl, fmtDateTime } from './format.js';
   import { handleNav } from './router.js';
 
-  let { content } = $props();
+  let { content, events = [], canRollback = false, onrollback = null } = $props();
 
   const rows = $derived([...content.versions].reverse());
+  const activity = $derived([...events].reverse());
 </script>
 
 <ul class="hist-list">
@@ -22,8 +23,28 @@
       {#if current}
         <span class="hist-end">Viewing</span>
       {:else}
-        <a class="hist-action" {href} onclick={(e) => handleNav(e, href)}>Open</a>
+        <span class="hist-actions">
+          {#if canRollback && onrollback}
+            <button type="button" class="hist-action" onclick={() => onrollback(v)}>Roll back</button>
+          {/if}
+          <a class="hist-action" {href} onclick={(e) => handleNav(e, href)}>Open</a>
+        </span>
       {/if}
     </li>
   {/each}
 </ul>
+
+{#if activity.length}
+  <p class="hist-section">Activity</p>
+  <ul class="hist-list">
+    {#each activity as e (e.id)}
+      <li class="hist-row">
+        <span class="hist-v hist-v-wide">{e.from}→{e.to}</span>
+        <span class="hist-main">
+          <span class="hist-title">Rolled back</span>
+          <span class="hist-sub">{fmtDateTime(e.at)} · {e.reason}</span>
+        </span>
+      </li>
+    {/each}
+  </ul>
+{/if}

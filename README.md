@@ -14,7 +14,7 @@ The UI is a **Svelte 5** single-page app (runes, no SvelteKit) built with
 `src/app.css`; the server is Express 5 + markdown-it, no other runtime
 dependencies.
 
-## What exists today (steps 1–3)
+## What exists today (steps 1–4)
 
 - **Reader.** Document list with section and word counts and a latest-version
   column; a reading view with a contents rail on wide screens and a Contents
@@ -25,7 +25,7 @@ dependencies.
   while scrolling is off, whole-section selections from a heading in annotate/delete, a bottom-sheet
   composer for notes, an editor sheet for replacements or a confirmation sheet for deletions, saved
   highlights in two colours, tap a highlight to edit or delete, a copy button on every section.
-- **Build version.** The app's version and short commit (`v0.4.3 · <short commit>`) sit at the bottom of
+- **Build version.** The app's version and short commit (`v0.5.0 · <short commit>`) sit at the bottom of
   the screen — pinned to the bottom of the sidebar on wide screens, at the end of the page on
   phones and tablets — so a deployed demo can be told apart at a glance. Vite bakes it in from
   `package.json` and `git rev-parse --short HEAD` (or the `VITE_COMMIT_SHA` / `COMMIT_SHA` build
@@ -35,9 +35,12 @@ dependencies.
   (`versions/v1.md`, `v2.md`, …). The head version is mirrored back to
   `DOCS_DIR/<slug>.md`, so the agent's world stays plain markdown files.
   `registerVersion()` appends a snapshot, moves the head, clears the ready flag
-  and rejects a stale base with `409`; today the HTTP routes that register a
-  version are `POST /api/docs/:slug/updates` and `POST /api/docs/:slug/deletions`
-  (reviewer edits, below).
+  and rejects a stale base with `409`; the HTTP routes that register a version
+  are `POST /api/docs/:slug/updates` and `POST /api/docs/:slug/deletions`
+  (reviewer edits, below) and `POST /api/docs/:slug/versions` (an agent's own
+  version, below). `registerAgentVersion()` wraps it with the agent-facing
+  checks, and `rollback()` moves the head pointer back to an earlier snapshot
+  and records a `rollback` event in `events.json`.
 - **Sections.** Every document is split by its heading tree. A section runs
   from its heading to the next heading of the same or higher level, so
   `## Methods` includes its `###` children. The leading H1 is the title
@@ -48,9 +51,67 @@ dependencies.
   attributes for the title section.
 - **API** (below): read routes plus writing annotations, updating and deleting text (which
   registers a new version); `GET /api/docs/:slug/ready` with an `ETag` so a polling agent can stop on `304`.
+- **Hand-off** (below): the **Ready for review** button and `POST /api/docs/:slug/ready`, agent
+  versions via `POST /api/docs/:slug/versions`, rollback with a required reason from the History
+  sheet (`POST /api/docs/:slug/rollbacks`), the rollback events (`GET .../events`, shown as
+  History's **Activity** list) and `GET .../rejections` for the next run.
 
-Not in this step: the Ready button and its write route, `POST` routes for agent versions and
-rollback, rejection events, the diff view — that is the hand-off step.
+Not built yet: the version diff view.
+
+## Hand-off: ready, agent versions, rollback
+
+The reviewer and the agent meet at three places in the API; the product never calls a model.
+
+1. **Ready.** In read mode the reader shows **Ready for review** above the article on the head
+   version, and the document list shows a **Ready** pill. Tapping it calls
+   `POST /api/docs/:slug/ready` with the head's `versionId`; the reader then shows a **Ready for
+   review** pill with the time it was marked. `GET /api/docs/:slug/ready` stays tiny on purpose
+   (`{ready, readyAt, headVersionId, annotationCount}`, `Cache-Control: no-store`, `ETag` →
+   `304` when nothing changed) so a polling agent can stop on `304`. Any new version — a
+   reviewer edit, an agent version or a rollback — clears the flag; marking an already-ready head
+   again is idempotent (it keeps the first timestamp).
+2. **The agent writes a version.** `POST /api/docs/:slug/versions` with `{baseId, markdown,
+   note?}` registers the next snapshot (`201 {version, doc}` + `Location`). `baseId` must be the
+   current head: a run that worked from an older version gets `409 version_conflict` instead of
+   overwriting newer work. The mirror markdown file is rewritten, numbering continues (`vN+1`),
+   and the note shows in the version strip and History. Limits: markdown at least 1 non-blank
+   character and at most 256 000 characters (`400 invalid_markdown`, `422 cannot_register`),
+   identical-to-head is refused (`422 cannot_register`), the note is trimmed and capped at 300
+   characters (`400 invalid_note` if it is not text).
+3. **Keep or reject.** Keeping an agent version needs no action — it is the head. To reject it,
+   open History → **Roll back** on an earlier version: a sheet shows the rejected version and the
+   one that becomes current and asks for a **reason** (required, at most 500 characters; the
+   placeholder reads `Why is v4 being rejected?`). Confirming calls
+   `POST /api/docs/:slug/rollbacks` with `{versionId, toVersionId, reason}`. The head pointer
+   moves back to the earlier version, the mirror follows it, the ready flag clears, and an event
+   is appended to `events.json`. **Nothing is deleted**: the rejected snapshot, its notes (still
+   locked) and the event stay in the store, and the next version continues the numbering on top
+   of the restored head. Refusals: a stale `versionId` is `409 version_conflict`, rolling back to
+   the head itself is `422 cannot_rollback`, an unknown target is `404 version_not_found`, and a
+   missing or blank reason is `400 invalid_reason`.
+
+The next run reads the record: `GET /api/docs/:slug/events` returns every event oldest first
+(`{id, type: "rollback", at, from, fromNote, to, reason, by}`), and
+`GET /api/docs/:slug/rejections` returns the last five rollbacks newest first —
+`{id, at, rejectedVersionId, rejectedNote, restoredVersionId, reason}` — so it knows what not to
+try again. History's **Activity** list shows the same events in the UI.
+
+```bash
+# The reviewer marks v3 ready (the reader's button does this)
+curl -s -X POST localhost:3080/api/docs/release-0-4-draft/ready \
+  -H 'content-type: application/json' -d '{"versionId":"v3"}'
+
+# The agent polls until it can read, then registers a version on top of the head
+curl -s localhost:3080/api/docs/release-0-4-draft/ready
+curl -s -X POST localhost:3080/api/docs/release-0-4-draft/versions \
+  -H 'content-type: application/json' \
+  -d "$(node -e 'const fs=require("fs");process.stdout.write(JSON.stringify({baseId:"v3",markdown:fs.readFileSync("new.md","utf8"),note:"Agent revision"}))')"
+
+# The reviewer rejects it with a reason; the next run reads this
+curl -s -X POST localhost:3080/api/docs/release-0-4-draft/rollbacks \
+  -H 'content-type: application/json' -d '{"versionId":"v4","toVersionId":"v3","reason":"Lost the upgrade steps"}'
+curl -s localhost:3080/api/docs/release-0-4-draft/rejections
+```
 
 ## Annotate, update and delete modes
 
@@ -218,7 +279,7 @@ HTML page — so a stale page fails loudly rather than rendering blank.
 | GET | `/api/health` | `{ok, docs}` |
 | GET | `/api/docs` | `{docs: [{slug, title, headVersionId, versionCount, sectionCount, words, annotationCount, ready, createdAt, updatedAt}], recent: [{slug, title, versionId, baseId, isHead, createdAt, note}]}` |
 | GET | `/api/docs/:slug` | Doc metadata with `versions[]` (`id, baseId, createdAt, note, isHead, annotationCount`), `ready`, `readyAt` |
-| GET | `/api/docs/:slug/content?version=` | `{versionId, headVersionId, isHead, baseId, createdAt, note, title, markdown, html, lineCount, words, sections, titleSection, versions}` — `html` is rendered and anchor-tagged; default version is head |
+| GET | `/api/docs/:slug/content?version=` | `{versionId, headVersionId, isHead, baseId, createdAt, note, ready, readyAt, title, markdown, html, lineCount, words, sections, titleSection, versions}` — `html` is rendered and anchor-tagged; default version is head |
 | GET | `/api/docs/:slug/versions` | `{slug, versions[]}` |
 | GET | `/api/docs/:slug/sections?version=` | `{versionId, headVersionId, isHead, sections}` — heading tree with `{id, level, title, path, startLine, endLine, parentId, isTitle, children}` (endLine exclusive) |
 | GET | `/api/docs/:slug/sections/:sectionId?version=` | `{versionId, isHead, section, source}` — `source` is the raw markdown of the section and its subtree |
@@ -226,10 +287,14 @@ HTML page — so a stale page fails loudly rather than rendering blank.
 | POST | `/api/docs/:slug/annotations` | `201 {annotation}` + `Location`. Body `{versionId?, kind, sectionId?, start?, end?, quote?, prefix?, suffix?, comment}` |
 | PATCH | `/api/docs/:slug/annotations/:id` | `{annotation}`. Body `{comment}` |
 | DELETE | `/api/docs/:slug/annotations/:id` | `{id}` |
-| GET | `/api/docs/:slug/events` | `{events: []}` — rollback events land in the version-workflow step |
+| GET | `/api/docs/:slug/events` | `{events: [{id, type: "rollback", at, from, fromNote, to, reason, by}]}` — rollback events, oldest first |
 | POST | `/api/docs/:slug/deletions` | `201 {version, doc, deletion}` + `Location` — removes the selected text from the head version and registers the next version. Body `{versionId, start, end}` |
 | POST | `/api/docs/:slug/updates` | `201 {version, doc, update}` + `Location` — replaces the selected text in the head version with `text` and registers the next version. Body `{versionId, start, end, text}` |
 | GET | `/api/docs/:slug/ready` | `{ready, readyAt, headVersionId, annotationCount}` — `Cache-Control: no-store` + `ETag`; send `If-None-Match` for a `304` |
+| POST | `/api/docs/:slug/ready` | `{ready, readyAt, headVersionId, annotationCount}` — marks the head ready for review. Body `{versionId?}` (default head); stale version `409 version_conflict`; idempotent |
+| POST | `/api/docs/:slug/versions` | `201 {version, doc}` + `Location` — an agent-registered version. Body `{baseId, markdown, note?}`; `400 invalid_version` / `invalid_markdown` / `invalid_note`, `409 version_conflict`, `422 cannot_register` |
+| POST | `/api/docs/:slug/rollbacks` | `201 {event, doc}` + `Location` — moves the head back to `toVersionId` and records why; the rejected version stays. Body `{versionId?, toVersionId, reason}`; `400 invalid_rollback` / `invalid_reason`, `404 version_not_found`, `409 version_conflict`, `422 cannot_rollback` |
+| GET | `/api/docs/:slug/rejections` | `{rejections: [{id, at, rejectedVersionId, rejectedNote, restoredVersionId, reason}]}` — the last five rollbacks, newest first |
 
 An annotation is
 `{id, versionId, kind: "range"|"section", sectionId, start, end, quote, prefix, suffix, comment, status, createdAt, updatedAt}`.
@@ -292,12 +357,12 @@ server/        config.js · markdown.js (render + sections) · deletion.js (offs
 src/           main.js · App.svelte · app.css (plain CSS, design tokens)
   lib/         api.js · router.js · format.js · icons.js · state.svelte.js · toast.svelte.js · version.js
                annotate.js (gesture engine) · textmap.js (text offsets ↔ DOM ranges) · snap.js
-               DocList.svelte · Reader.svelte · Composer.svelte · UpdateSheet.svelte · DeleteConfirm.svelte · Sidebar.svelte · Topbar.svelte · HistoryList.svelte
+               DocList.svelte · Reader.svelte · Composer.svelte · UpdateSheet.svelte · DeleteConfirm.svelte · RollbackSheet.svelte · Sidebar.svelte · Topbar.svelte · HistoryList.svelte
                TocList.svelte · StateBlock.svelte · SkeletonList.svelte · SkeletonReader.svelte · BrandMark.svelte
 public/fonts/  IBM Plex Sans + IBM Plex Mono (self-hosted, copied to dist/ by Vite)
 index.html · vite.config.js
 docs/          three sample markdown files
-test/          markdown.test.js · store.test.js · api.test.js · snap.test.js · delete.test.js · deletion.api.test.js · update.test.js · update.api.test.js (node --test)
+test/          markdown.test.js · store.test.js · api.test.js · snap.test.js · delete.test.js · deletion.api.test.js · update.test.js · update.api.test.js · content-range.test.js · static.test.js · handoff.test.js · handoff.api.test.js (node --test)
 Dockerfile (multi-stage: Vite build → runtime image) · docker-compose.yml · .github/workflows/ci.yml
 ```
 
@@ -308,7 +373,7 @@ npm test           # API tests use a temp stand-in for dist/, so no build is nee
 npm run build      # the client build; CI runs this before the tests
 ```
 
-115 tests on the Node test runner: section extraction (nesting, setext, fences,
+128 tests on the Node test runner: section extraction (nesting, setext, fences,
 front matter, duplicates, sources), the version store (import, register,
 conflicts, mirrors, re-init warnings, recent versions, annotations and their
 head-version lock), the HTTP API (shapes, 404/409/400 codes, ETag/304, SPA
@@ -326,7 +391,13 @@ serving (`static.test.js`: `index.html` revalidates on every load, hashed
 `/assets/*` files are immutable, missing bundles 404 instead of answering HTML),
 and update clamping (`content-range.test.js`: a section's own content runs up to
 its first child heading, a parent with only sub-headings has no content range,
-a parent's own intro is clamped before its children, no range covers a heading).
+a parent's own intro is clamped before its children, no range covers a heading),
+and the hand-off (`handoff.test.js`: markReady idempotence and clearing, agent
+versions with note caps and stale bases, rollback moving the head, recording the
+event and keeping the rejected version and its locked notes, rollback
+validation, stacked rollbacks and the last-five rejections — plus
+`handoff.api.test.js`: 200/201/400/404/409/413/422 routes, ready ETag changes,
+Location headers, mirror rewritten, numbering after a rollback).
 
 ## Demo data
 
@@ -351,9 +422,14 @@ glyph); the negative `#c4242a` is used only for deletion (the delete preview
 tints, the confirmation sheet's swatch and its filled Delete button); Update mode
 reuses the accent tint, the composer's field styles and its primary Save button.
 On phones the three mode buttons drop to their own full-width row under versions
-and History so the row still fits a 360 px screen. The build id in the sidebar foot / page foot is mono (its two lines
-carry `taste-skill-ignore`). Lint: 0 FAIL, 9 WARN (8 × mono, the dealt face for
-ids/code; 1 × shadow, on the dialog). Inspector: reader 0 FAIL / 0 WARN;
+and History so the row still fits a 360 px screen. The hand-off reuses what was
+already there: the **Ready for review** pill is the positive pill (`--pill-positive-*`),
+the History **Activity** rows reuse the history row geometry (version id in mono, like
+`hist-v`), and the rollback sheet reuses the composer's modal, field and button styles
+(the pair of versions is a `--raised` block, not a table). The build id in the sidebar foot / page foot is mono (its two lines
+carry `taste-skill-ignore`). Lint (`--app`): 0 FAIL, 11 WARN (9 × mono, the dealt face for
+ids/code, the version pair included; 1 × shadow, on the dialog; 1 × em-dash, from the
+copy). Inspector: reader 0 FAIL / 0 WARN;
 document list 0 FAIL / 1 WARN — `hero-void` (the white sheet is the library's
 page surface and three sample documents cannot fill a 900 px viewport; content
 spans both columns from the top).
