@@ -718,16 +718,22 @@ a {
   color: var(--text);
 }
 
+/* The mode bar sticks right under the version/mode row (its `top` is set
+   inline from that row's height) and spans the sheet edge to edge, so the
+   edit-mode notice and Apply button stay on screen wherever the document is
+   scrolled. */
 .mode-bar {
+  position: sticky;
+  top: 0;
+  z-index: 2;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 8px 12px;
-  margin: 10px 0 0;
-  padding: 8px 12px;
-  border: 1px solid var(--border);
-  border-radius: 8px;
+  margin: 0 calc(var(--gutter) * -1);
+  padding: 8px var(--gutter);
+  border-bottom: 1px solid var(--border);
   background: var(--raised);
   color: var(--text);
   font-size: 13px;

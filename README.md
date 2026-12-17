@@ -26,8 +26,9 @@ dependencies.
   composer for notes, an editor sheet for replacements or a confirmation sheet for deletions, saved
   highlights in two colours, tap a highlight to edit or delete, a copy button on every section.
 - **Edit mode** (below): Update and Delete stage edits on a local draft (`POST /api/docs/:slug/edit-preview`,
-  nothing stored) — as many as you like — and **Commit**, switching to Annotate, or leaving edit mode
-  squashes the whole session into one new version (`POST /api/docs/:slug/commits`).
+  nothing stored) — as many as you like. The edit bar stays pinned under the header row while you
+  scroll; **Apply** is the only thing that saves the session as one new version
+  (`POST /api/docs/:slug/commits`), and leaving edit mode with a draft asks first before dropping it.
 - **Build version.** The app's version and short commit (`v0.9.0 · <short commit>`) sit at the bottom of
   the screen — pinned to the bottom of the sidebar on wide screens, at the end of the page on
   phones and tablets — so a deployed demo can be told apart at a glance. Vite bakes it in from
@@ -195,14 +196,18 @@ curl -s localhost:3080/api/docs/release-0-4-draft/rejections
   `init`, and any document already over the limit is trimmed once then with a warning in
   the startup warnings list.
 
-## Edit mode: stage edits, commit once
+## Edit mode: stage edits, apply once
 
 - **One session, many edits.** **Update** and **Delete** both open the same edit session
   (the mode bar reads **Edit mode**). Entering either and switching between them keeps
   what is staged, so a reviewer can delete and replace as many passages as they like
   without a version being created per edit. The reader shows the staged draft — its
   rendered HTML, sections and table of contents all follow the draft — and the head on
-  the server does not move until the session is committed.
+  the server does not move until the session is applied.
+- **The edit bar stays on screen.** The mode bar (the mode's hint, the pending count and
+  the buttons) is sticky: it pins directly under the version/mode row (whose height it
+  reads) and spans the sheet edge to edge, so the notice and **Apply** are visible at
+  every scroll position.
 - **Previews only.** Each applied update or deletion posts the draft markdown, the
   operation and the selection's offsets to `POST /api/docs/:slug/edit-preview`. The
   server applies the same `applyUpdate` / `applyDeletion` mapping as the one-shot
@@ -211,26 +216,30 @@ curl -s localhost:3080/api/docs/release-0-4-draft/rejections
   words, lineCount, quote, text?, note}`. Nothing is written: no snapshot, no
   `meta.json` change, no ready-flag change, no version. Refusals (`422 cannot_update`,
   `cannot_delete`) show in the sheet and leave the draft as it was.
-- **The edit bar.** With nothing pending, the bar explains the mode and offers **Done**
-  (leaves to read mode). Once a change is staged it shows the count — *N changes
-  pending: Commit (or Annotate) saves them as one version* — and offers **Discard**
-  (drops the draft, no store change, toast) and **Commit N**. The bar wraps on narrow
-  phones so the two buttons stay reachable.
-- **Committing.** **Commit** posts `{baseId, markdown, note}` to
-  `POST /api/docs/:slug/commits`; the server checks `baseId` is still the head
+- **The bar's controls.** In edit mode the button is **Apply** (always present; it reads
+  `Applying…` while the request is in flight). With a staged draft the bar shows the
+  count — *N change(s) pending — Apply saves them as one new version* — and offers
+  **Discard** (drops the draft, stays in edit mode, toast) and **Apply**. With nothing
+  staged, **Apply** just leaves edit mode. Annotate mode keeps its own **Done** button.
+- **Apply is the only writer.** `POST /api/docs/:slug/commits` receives
+  `{baseId, markdown, note}`; the server checks `baseId` is still the head
   (`409 version_conflict`), refuses markdown identical to the head (`422 cannot_commit`),
   and registers the draft as one new version through `registerVersion` (so retention,
   mirror rewrite, ready-flag clearing and numbering behave like any other version).
   The note is the single edit's own note when one change was staged
   (`Updated: “old” → “new”` / `Deleted: “…”`), or `Edited (N): <note>; <note>; …` for
   several (cut to 300 characters with an ellipsis). The reader swaps the new head in
-  place, lands in read mode and toasts `Committed N changes as vN` (naming pruned
-  versions if the retention limit trimmed any).
-- **Leaving through Annotate.** Switching to **Annotate** with staged changes commits
-  them as a single version first and lands in Annotate mode on the new head; toggling
-  the active tool off (or leaving edit mode any other way with pending edits) does the
-  same and lands in read mode. A failed commit (stale base, network) leaves the draft
-  in place and toasts why.
+  place, lands in read mode and toasts `Applied N changes as vN` (naming pruned versions
+  if the retention limit trimmed any). Nothing else creates a version from edit mode:
+  leaving edit mode never saves.
+- **Leaving edit mode asks first.** Clicking **Annotate**, toggling the active
+  Update/Delete tool off, or any other exit from edit mode while a draft is staged opens
+  a **Leave edit mode?** confirmation sheet: *“Your draft will be dropped: N staged
+  change(s) has/have not been saved.”* Focus starts on **Cancel** (stay in edit mode
+  with the draft untouched); **Drop draft** closes the sheet, discards the draft (toast
+  `Draft dropped — N change(s) discarded`) and switches to the mode that was asked for —
+  no version is written. Switching between Update and Delete is not leaving edit mode
+  and never asks.
 - **Notes and marks while drafting.** Saved notes stay on the stored head version; while
   a draft differs from it their highlight boxes and tap-to-reopen are hidden, because
   their offsets no longer match the text. The draft lives only in the tab — a
@@ -304,7 +313,7 @@ curl -s localhost:3080/api/docs/release-0-4-draft/rejections
   markdown, `kind: 'delete'` and the selection's offsets; the server applies the deletion in memory
   and returns the new markdown, its rendered HTML and sections, and the `Deleted: “…”` note; the
   reader swaps the draft in place and shows it as pending in the edit bar. Nothing is stored until
-  **Commit** (or Annotate) registers the whole session as one version (see *Edit mode* above).
+  **Apply** registers the whole session as one version (see *Edit mode* above).
   Refusals from the server — a selection on the title, a selection that starts or ends inside
   formatted text — appear in the sheet and leave the draft untouched.
 - **Update mode.** The same swipe gestures select the text to replace (live preview in the accent
@@ -320,8 +329,8 @@ curl -s localhost:3080/api/docs/release-0-4-draft/rejections
   `**`/backticks — and refuses edits that start or end inside formatted text and reach beyond it;
   across blocks it replaces the whole span) and returns the new markdown, its rendered HTML and
   sections, and the `Updated: “old” → “new”` note without storing anything. The reader swaps the
-  draft in place and counts it in the edit bar; the version is written when the session is
-  committed (see *Edit mode* above). Refusals (title, formatted edge, unchanged text) show their
+  draft in place and counts it in the edit bar; the version is written when **Apply** saves the
+  session (see *Edit mode* above). Refusals (title, formatted edge, unchanged text) show their
   message in the sheet and leave the draft untouched.
 - **Marks.** Saved notes and the live swipe preview are both painted as a layer
   of tinted boxes over the text (`.mark-layer`, rebuilt from

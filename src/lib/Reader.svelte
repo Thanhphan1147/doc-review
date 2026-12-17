@@ -13,6 +13,7 @@
   import Composer from './Composer.svelte';
   import DeleteConfirm from './DeleteConfirm.svelte';
   import UpdateSheet from './UpdateSheet.svelte';
+  import ConfirmSheet from './ConfirmSheet.svelte';
 
   let { content } = $props();
 
@@ -42,7 +43,8 @@
   // stacked on, and nothing is stored until it is committed as one version.
   let draft = $state.raw(null);
   let committing = $state(false);
-  let keepModeAfterSwap = null; // 'annotate' when a commit has to land in Annotate mode
+  let leaveDraft = $state(null); // { target, count } — asked before leaving edit mode drops a draft
+  let metaH = $state(0); // height of the sticky version/mode row; the mode bar sticks right under it
 
   const slug = $derived(encodeURIComponent(content.slug));
   // What the reader shows: the staged edit draft while there is one, else the head content.
@@ -117,24 +119,20 @@
   });
 
   // A new head arriving from outside (a commit landing, a rollback) clears any
-  // staged draft and lands in read mode — unless the commit came from Annotate.
+  // staged draft and lands in read mode.
   $effect(() => {
     void content.versionId;
     draft = null;
+    leaveDraft = null;
     liveInfo = null;
     engine?.clearLive();
-    if (keepModeAfterSwap) {
-      const next = keepModeAfterSwap;
-      keepModeAfterSwap = null;
-      mode = next;
-    } else {
-      mode = 'read';
-    }
+    mode = 'read';
   });
 
   // The version / Annotate / History row sticks to the top of the sheet while
   // reading; it takes a hairline only once it is actually pinned, so content
-  // scrolling beneath it is not cut off mid-air.
+  // scrolling beneath it is not cut off mid-air. Its height positions the
+  // sticky mode bar right under it (see .mode-bar).
   $effect(() => {
     const meta = metaEl;
     if (!meta) return;
@@ -143,11 +141,15 @@
     const update = () => {
       const top = sheet.getBoundingClientRect().top + sheet.clientTop;
       metaStuck = meta.getBoundingClientRect().top <= top + 0.5;
+      metaH = Math.ceil(meta.getBoundingClientRect().height);
     };
     update();
+    const ro = new ResizeObserver(update);
+    ro.observe(meta);
     sheet.addEventListener('scroll', update, { passive: true });
     window.addEventListener('resize', update);
     return () => {
+      ro.disconnect();
       sheet.removeEventListener('scroll', update);
       window.removeEventListener('resize', update);
     };
@@ -424,14 +426,15 @@
     return 'Something went wrong while committing your changes.';
   }
 
-  // Edit mode → read (or annotate): every staged delete and update lands as one version.
-  async function commitPending(then = 'read') {
+  // Edit mode → read: every staged delete and update lands as one version. Only
+  // Apply calls this — leaving edit mode another way drops the draft after asking.
+  async function applyEdits() {
     if (committing) return false;
     if (!draft || !draft.notes.length) {
       draft = null;
       engine?.clearLive();
       liveInfo = null;
-      mode = then;
+      mode = 'read';
       return true;
     }
     committing = true;
@@ -444,12 +447,11 @@
       draft = null;
       engine?.clearLive();
       liveInfo = null;
-      if (then === 'annotate') keepModeAfterSwap = 'annotate';
+      mode = 'read';
       toast(
-        `Committed ${n} change${n === 1 ? '' : 's'} as ${id}${pruned ? ` — ${pruned} old version${pruned === 1 ? '' : 's'} pruned` : ''}`,
+        `Applied ${n} change${n === 1 ? '' : 's'} as ${id}${pruned ? ` — ${pruned} old version${pruned === 1 ? '' : 's'} pruned` : ''}`,
       );
       await swapHeadInPlace();
-      if (then === 'annotate') mode = 'annotate';
       return true;
     } catch (err) {
       toast(describeCommitError(err));
@@ -459,23 +461,26 @@
     }
   }
 
+  // Discard drops the draft and stays in edit mode (nothing to leave for).
   function discardPending() {
     if (!draft || committing) return;
     const n = draft.notes.length;
     draft = null;
     engine?.clearLive();
     liveInfo = null;
-    mode = isEditing ? 'read' : mode;
     toast(`Discarded ${n} change${n === 1 ? '' : 's'}`);
   }
 
-  async function setMode(next) {
+  function setMode(next) {
     const target = mode === next ? 'read' : next;
     if (target === mode) return;
     const leavingEdit = isEditing && target !== 'update' && target !== 'delete';
     if (leavingEdit && pendingCount > 0) {
-      // Going to Annotate (or leaving edit mode) commits the staged edits first.
-      await commitPending(target === 'annotate' ? 'annotate' : 'read');
+      // Leaving edit mode would drop the draft: ask first. Nothing is committed
+      // by leaving — only Apply saves a version.
+      engine?.clearLive();
+      liveInfo = null;
+      leaveDraft = { target, count: pendingCount };
       return;
     }
     if (target === 'read' || target === 'annotate') draft = null;
@@ -484,12 +489,20 @@
     mode = target;
   }
 
-  // The Done button: only shown when nothing is pending (pending edits offer Commit/Discard).
-  function finishMode() {
+  function cancelLeave() {
+    leaveDraft = null;
+  }
+
+  // Confirmed: drop the draft and go where the reviewer was heading.
+  function confirmLeave() {
+    if (!leaveDraft) return;
+    const { target, count } = leaveDraft;
+    leaveDraft = null;
     draft = null;
     engine?.clearLive();
     liveInfo = null;
-    mode = 'read';
+    mode = target;
+    toast(`Draft dropped — ${count} change${count === 1 ? '' : 's'} discarded`);
   }
 
   // Swap the new head in place after an edit so the reading position is kept.
@@ -722,39 +735,41 @@
 
   {#if content.isHead}
     {#if mode !== 'read'}
-      <div class="mode-bar" role="status">
+      <div class="mode-bar" role="status" style={`top:${metaH}px`}>
         <span>
           {#if mode === 'annotate'}
             <strong>Annotate mode</strong> — swipe over text to select it; a heading selects its whole section. Scrolling is off.
           {:else if mode === 'update'}
             <strong>Edit mode</strong> — swipe over text to replace it; a heading selects its own line, inside one section.
             {#if pendingCount}
-              {pendingCount} change{pendingCount === 1 ? '' : 's'} pending: Commit (or Annotate) saves them as one version.
+              {pendingCount} change{pendingCount === 1 ? '' : 's'} pending — Apply saves them as one new version.
             {:else}
-              Scrolling is off.
+              Each change stages here as a draft; nothing is saved until Apply. Scrolling is off.
             {/if}
           {:else}
             <strong>Edit mode</strong> — swipe over text to remove it; a heading selects its whole section.
             {#if pendingCount}
-              {pendingCount} change{pendingCount === 1 ? '' : 's'} pending: Commit (or Annotate) saves them as one version.
+              {pendingCount} change{pendingCount === 1 ? '' : 's'} pending — Apply saves them as one new version.
             {:else}
-              Scrolling is off.
+              Each change stages here as a draft; nothing is saved until Apply. Scrolling is off.
             {/if}
           {/if}
         </span>
         {#if isEditing && pendingCount > 0}
           <span class="mode-actions">
             <button type="button" class="mode-done" onclick={discardPending} disabled={committing}>Discard</button>
-            <button type="button" class="mode-done mode-commit" onclick={() => commitPending('read')} disabled={committing}>
-              {committing ? 'Committing…' : `Commit ${pendingCount}`}
+            <button type="button" class="mode-done mode-commit" onclick={applyEdits} disabled={committing}>
+              {committing ? 'Applying…' : 'Apply'}
             </button>
           </span>
         {:else}
-          <button type="button" class="mode-done" onclick={finishMode}>Done</button>
+          <button type="button" class="mode-done" class:mode-commit={isEditing} onclick={() => (isEditing ? applyEdits() : (mode = 'read'))} disabled={committing}>
+            {mode === 'annotate' ? 'Done' : committing ? 'Applying…' : 'Apply'}
+          </button>
         {/if}
       </div>
     {:else}
-      <p class="gesture-hint">Tap <strong>Annotate</strong> to add a note, or <strong>Update</strong> / <strong>Delete</strong> to edit the text. Edits stack up in edit mode — press <strong>Commit</strong> (or go to Annotate) to save them as one new version; a heading takes its whole section in Annotate and Delete, while Update edits just the heading, within one section.</p>
+      <p class="gesture-hint">Tap <strong>Annotate</strong> to add a note, or <strong>Update</strong> / <strong>Delete</strong> to edit the text. Edits stack up as a draft in edit mode — press <strong>Apply</strong> to save them as one new version; a heading takes its whole section in Annotate and Delete, while Update edits just the heading, within one section.</p>
     {/if}
   {/if}
 
@@ -793,6 +808,19 @@
   </div>
   <p class="page-version" title="Build version">{VERSION_LABEL}</p>
 </div>
+
+{#if leaveDraft}
+  {@const n = leaveDraft.count}
+  <ConfirmSheet
+    title="Leave edit mode?"
+    message={`Your draft will be dropped: ${n} staged change${n === 1 ? '' : 's'} ${n === 1 ? 'has' : 'have'} not been saved.`}
+    detail={`Press Cancel to keep editing. To save the changes, press Cancel and then Apply — they land as one new version.`}
+    confirmLabel="Drop draft"
+    busyLabel="Dropping…"
+    onconfirm={confirmLeave}
+    onclose={cancelLeave}
+  />
+{/if}
 
 {#if composer}
   <Composer
