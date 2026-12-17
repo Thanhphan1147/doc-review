@@ -6,10 +6,23 @@ export class ApiError extends Error {
   }
 }
 
+// nginx in front of the app keeps a short (5 s) micro-cache of the two heavy
+// reads — GET /api/docs and GET /api/docs/<slug>/content. After any mutation
+// this client sends X-Cache-Bypass for a few seconds, so every refetch reads
+// fresh state and refreshes the cached copy on its way through.
+const BYPASS_MS = 6000;
+let bypassUntil = 0;
+
+function readHeaders() {
+  const headers = { Accept: 'application/json' };
+  if (Date.now() < bypassUntil) headers['X-Cache-Bypass'] = '1';
+  return headers;
+}
+
 async function getJson(url) {
   let res;
   try {
-    res = await fetch(url, { headers: { Accept: 'application/json' } });
+    res = await fetch(url, { headers: readHeaders() });
   } catch {
     throw new ApiError('The server could not be reached', 0, 'network');
   }
@@ -36,6 +49,9 @@ async function sendJson(method, url, body) {
   } catch {
     throw new ApiError('The server could not be reached', 0, 'network');
   }
+  // A mutation may have moved the head, changed ready or the list: any read
+  // that follows within the next seconds has to go past the nginx cache.
+  bypassUntil = Date.now() + BYPASS_MS;
   let data = null;
   try {
     data = await res.json();

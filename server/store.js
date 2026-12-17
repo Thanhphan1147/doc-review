@@ -101,9 +101,62 @@ export function createStore({ docsDir, dataDir }) {
     return fs.readFileSync(file, 'utf8');
   }
 
+  /**
+   * What the list and metadata routes need from a version — title, word count,
+   * section count — computed when the snapshot is written (or once at init for
+   * older stores) and kept in meta.json beside the version. GET /api/docs then
+   * reads JSON only and never parses markdown.
+   */
+  function summarize(parsed) {
+    return {
+      title: parsed.title ?? null,
+      words: parsed.words,
+      sectionCount: flattenSections(parsed.sections).filter((s) => !s.isTitle).length,
+    };
+  }
+
+  // A snapshot is immutable, so its rendered form never changes: parse each
+  // (slug, version) once and keep the last few in memory. Deleting a version or
+  // a document drops its entries.
+  const renderCache = new Map();
+  const RENDER_CACHE_LIMIT = 64;
+
+  function rememberParsed(slug, versionId, parsed) {
+    renderCache.set(`${slug}\0${versionId}`, parsed);
+    if (renderCache.size > RENDER_CACHE_LIMIT) renderCache.delete(renderCache.keys().next().value);
+  }
+
+  function parsedVersion(slug, versionId) {
+    const key = `${slug}\0${versionId}`;
+    let parsed = renderCache.get(key);
+    if (!parsed) {
+      parsed = renderMarkdown(readVersionMarkdown(slug, versionId), { omitTitle: true });
+      rememberParsed(slug, versionId, parsed);
+    }
+    return parsed;
+  }
+
+  function dropCachedContent(slug, versionId = null) {
+    if (versionId) {
+      renderCache.delete(`${slug}\0${versionId}`);
+      return;
+    }
+    for (const key of [...renderCache.keys()]) {
+      if (key.startsWith(`${slug}\0`)) renderCache.delete(key);
+    }
+  }
+
+  function versionSummary(meta, version) {
+    if (!version.summary) {
+      version.summary = summarize(parsedVersion(meta.slug, version.id));
+      writeJson(metaPath(meta.slug), meta);
+    }
+    return version.summary;
+  }
+
   function buildContent(meta, version) {
     const markdown = readVersionMarkdown(meta.slug, version.id);
-    const parsed = renderMarkdown(markdown, { omitTitle: true });
+    const parsed = parsedVersion(meta.slug, version.id);
     return {
       slug: meta.slug,
       versionId: version.id,
@@ -135,6 +188,7 @@ export function createStore({ docsDir, dataDir }) {
     const file = path.join(docsDir, fileName);
     const markdown = fs.readFileSync(file, 'utf8');
     const parsed = renderMarkdown(markdown, { omitTitle: true });
+    rememberParsed(slug, 'v1', parsed);
     const now = iso();
     const meta = {
       slug,
@@ -145,7 +199,7 @@ export function createStore({ docsDir, dataDir }) {
       head: 'v1',
       readyAt: null,
       nextVersion: 2,
-      versions: [{ id: 'v1', baseId: null, createdAt: now, note: null }],
+      versions: [{ id: 'v1', baseId: null, createdAt: now, note: null, summary: summarize(parsed) }],
     };
     fs.mkdirSync(versionsDir(slug), { recursive: true });
     fs.writeFileSync(versionPath(slug, 'v1'), markdown);
@@ -177,6 +231,7 @@ export function createStore({ docsDir, dataDir }) {
       throw new HttpError(422, 'cannot_create', `The document is too long (${MAX_DOC_MARKDOWN} characters max)`);
     }
     const parsed = renderMarkdown(markdown, { omitTitle: true });
+    rememberParsed(slug, 'v1', parsed);
     const now = iso();
     const meta = {
       slug,
@@ -187,7 +242,7 @@ export function createStore({ docsDir, dataDir }) {
       head: 'v1',
       readyAt: null,
       nextVersion: 2,
-      versions: [{ id: 'v1', baseId: null, createdAt: now, note: null }],
+      versions: [{ id: 'v1', baseId: null, createdAt: now, note: null, summary: summarize(parsed) }],
     };
     fs.mkdirSync(versionsDir(slug), { recursive: true });
     fs.writeFileSync(versionPath(slug, 'v1'), markdown);
@@ -202,6 +257,7 @@ export function createStore({ docsDir, dataDir }) {
   /** Remove a document: the mirror file, its store directory, and its place in memory. */
   function deleteDocument(slug) {
     const meta = requireMeta(slug);
+    dropCachedContent(slug);
     fs.rmSync(mirrorPath(meta.sourceFile), { force: true });
     fs.rmSync(docDir(slug), { recursive: true, force: true });
     metas.delete(slug);
@@ -223,6 +279,7 @@ export function createStore({ docsDir, dataDir }) {
       throw new HttpError(422, 'cannot_delete_head', `Version "${version.id}" is current — roll back first to remove it`);
     }
     fs.rmSync(versionPath(slug, version.id), { force: true });
+    dropCachedContent(slug, version.id);
     meta.versions = meta.versions.filter((v) => v.id !== version.id);
     writeJson(metaPath(slug), meta);
     const data = readAnnotations(slug);
@@ -289,6 +346,19 @@ export function createStore({ docsDir, dataDir }) {
         warnings.push(`Re-created missing mirror "${meta.sourceFile}" from ${meta.slug} ${meta.head}.`);
       }
     }
+
+    // Stores written before per-version summaries existed: fill them once here,
+    // so no read route ever has to parse markdown for the list.
+    for (const meta of metas.values()) {
+      let changed = false;
+      for (const v of meta.versions) {
+        if (!v.summary && fs.existsSync(versionPath(meta.slug, v.id))) {
+          v.summary = summarize(parsedVersion(meta.slug, v.id));
+          changed = true;
+        }
+      }
+      if (changed) writeJson(metaPath(meta.slug), meta);
+    }
     return warnings;
   }
 
@@ -297,15 +367,15 @@ export function createStore({ docsDir, dataDir }) {
     for (const meta of [...metas.values()].sort((a, b) => a.title.localeCompare(b.title))) {
       if (ready && !meta.readyAt) continue;
       const head = resolveVersion(meta, meta.head);
-      const content = buildContent(meta, head);
+      const summary = versionSummary(meta, head);
       const annotations = readAnnotations(meta.slug).annotations;
       docs.push({
         slug: meta.slug,
-        title: content.title,
+        title: summary.title ?? meta.title,
         headVersionId: meta.head,
         versionCount: meta.versions.length,
-        sectionCount: flattenSections(content.sections).filter((s) => !s.isTitle).length,
-        words: content.words,
+        sectionCount: summary.sectionCount,
+        words: summary.words,
         annotationCount: annotations.filter((a) => a.versionId === meta.head).length,
         ready: Boolean(meta.readyAt),
         createdAt: meta.createdAt,
@@ -317,11 +387,11 @@ export function createStore({ docsDir, dataDir }) {
 
   function getDoc(slug) {
     const meta = requireMeta(slug);
-    const content = buildContent(meta, resolveVersion(meta, meta.head));
+    const summary = versionSummary(meta, resolveVersion(meta, meta.head));
     const annotations = readAnnotations(slug).annotations;
     return {
       slug: meta.slug,
-      title: content.title,
+      title: summary.title ?? meta.title,
       headVersionId: meta.head,
       createdAt: meta.createdAt,
       updatedAt: meta.updatedAt,
@@ -607,7 +677,7 @@ export function createStore({ docsDir, dataDir }) {
     const at = new Date(Math.max(Date.now(), lastAt + 1)).toISOString();
     const markdown = readVersionMarkdown(slug, target.id);
     meta.head = target.id;
-    meta.title = renderMarkdown(markdown, { omitTitle: true }).title ?? meta.title;
+    meta.title = versionSummary(meta, target).title ?? meta.title;
     meta.updatedAt = at;
     meta.readyAt = null;
     writeJson(metaPath(slug), meta);
@@ -664,12 +734,14 @@ export function createStore({ docsDir, dataDir }) {
     // Keep creation times strictly increasing so history and the activity column sort stably.
     const lastAt = Date.parse(meta.versions[meta.versions.length - 1]?.createdAt ?? '') || 0;
     const now = new Date(Math.max(Date.now(), lastAt + 1)).toISOString();
-    const version = { id, baseId: meta.head, createdAt: now, note };
+    const parsed = renderMarkdown(markdown, { omitTitle: true });
+    rememberParsed(slug, id, parsed);
+    const version = { id, baseId: meta.head, createdAt: now, note, summary: summarize(parsed) };
     meta.versions.push(version);
     meta.head = id;
     meta.updatedAt = now;
     meta.readyAt = null;
-    meta.title = renderMarkdown(markdown, { omitTitle: true }).title ?? meta.title;
+    meta.title = parsed.title ?? meta.title;
     writeJson(metaPath(slug), meta);
     fs.writeFileSync(mirrorPath(meta.sourceFile), markdown);
     return { version, doc: getDoc(slug) };
