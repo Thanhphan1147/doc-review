@@ -2,7 +2,7 @@
   import { onMount, tick } from 'svelte';
   import { api, ApiError } from './lib/api.js';
   import { app } from './lib/state.svelte.js';
-  import { handleNav, parseRoute } from './lib/router.js';
+  import { handleNav, navigate, parseRoute } from './lib/router.js';
   import { flattenSections, scrollToSection } from './lib/format.js';
   import { ICON_CLOSE } from './lib/icons.js';
   import { toast, toastState } from './lib/toast.svelte.js';
@@ -13,6 +13,7 @@
   import StateBlock from './lib/StateBlock.svelte';
   import HistoryList from './lib/HistoryList.svelte';
   import RollbackSheet from './lib/RollbackSheet.svelte';
+  import ConfirmSheet from './lib/ConfirmSheet.svelte';
   import TocList from './lib/TocList.svelte';
   import SkeletonList from './lib/SkeletonList.svelte';
   import SkeletonReader from './lib/SkeletonReader.svelte';
@@ -23,6 +24,9 @@
   let rollbackDraft = $state(null);
   let rollingBack = $state(false);
   let rollbackError = $state(null);
+  let confirmDraft = $state(null); // { kind: 'version', ... } | { kind: 'doc', ... }
+  let confirming = $state(false);
+  let confirmError = $state(null);
 
   const route = $derived(app.route);
   const modalType = $derived(app.modal?.type ?? null);
@@ -202,6 +206,109 @@
     if (!type && dialogEl.open) dialogEl.close();
   });
 
+  /* ---------- deleting an old revision / the whole document ---------- */
+
+  function deleteErrorText(err) {
+    if (err instanceof ApiError) {
+      if (err.status === 0) return 'The server could not be reached. Nothing was deleted.';
+      return err.message;
+    }
+    return 'Something went wrong while deleting.';
+  }
+
+  function closeConfirm() {
+    if (confirming) return;
+    confirmDraft = null;
+    confirmError = null;
+  }
+
+  async function startDeleteVersion(version) {
+    const content = app.doc.content;
+    if (!content?.isHead || version.isHead) return;
+    let annotationCount = null;
+    try {
+      const d = await api.doc(content.slug);
+      annotationCount = d.versions.find((v) => v.id === version.id)?.annotationCount ?? null;
+    } catch {
+      /* the sheet can still ask without the count */
+    }
+    if (app.doc.content?.slug !== content.slug) return;
+    app.modal = null;
+    confirmError = null;
+    await tick();
+    confirmDraft = {
+      kind: 'version',
+      slug: content.slug,
+      versionId: version.id,
+      annotationCount,
+    };
+  }
+
+  async function startDeleteDocument() {
+    const content = app.doc.content;
+    if (!content) return;
+    let noteCount = null;
+    try {
+      const res = await api.annotations(content.slug);
+      noteCount = res.annotations.length;
+    } catch {
+      /* the sheet can still ask without the count */
+    }
+    if (app.doc.content?.slug !== content.slug) return;
+    app.modal = null;
+    confirmError = null;
+    await tick();
+    confirmDraft = {
+      kind: 'doc',
+      slug: content.slug,
+      title: content.title,
+      versionCount: content.versions.length,
+      noteCount,
+    };
+  }
+
+  async function confirmDeleteVersion() {
+    if (!confirmDraft || confirmDraft.kind !== 'version' || confirming) return;
+    const { slug, versionId } = confirmDraft;
+    confirming = true;
+    confirmError = null;
+    try {
+      const res = await api.deleteVersion(slug, versionId);
+      const n = res.notesRemoved ?? 0;
+      toast(n ? `Deleted ${versionId} — ${n} note${n === 1 ? '' : 's'} removed with it` : `Deleted ${versionId}`);
+      confirmDraft = null;
+      const [next, list] = await Promise.all([api.content(slug).catch(() => null), api.docs().catch(() => null)]);
+      if (next && app.doc.content?.slug === slug) {
+        app.doc = { ...app.doc, content: next };
+      }
+      if (list) {
+        app.docs = list.docs;
+        app.recent = list.recent || [];
+      }
+    } catch (err) {
+      confirmError = deleteErrorText(err);
+    } finally {
+      confirming = false;
+    }
+  }
+
+  async function confirmDeleteDocument() {
+    if (!confirmDraft || confirmDraft.kind !== 'doc' || confirming) return;
+    const { slug, title } = confirmDraft;
+    confirming = true;
+    confirmError = null;
+    try {
+      await api.deleteDocument(slug);
+      confirmDraft = null;
+      toast(`Deleted ${title}`);
+      navigate('/');
+    } catch (err) {
+      confirmError = deleteErrorText(err);
+    } finally {
+      confirming = false;
+    }
+  }
+
   onMount(() => {
     const onNav = () => load();
     window.addEventListener('popstate', onNav);
@@ -280,7 +387,11 @@
           events={app.events}
           canRollback={app.doc.content.isHead}
           onrollback={startRollback}
+          ondeleteversion={startDeleteVersion}
         />
+        <div class="hist-foot">
+          <button type="button" class="text-btn btn-danger" onclick={startDeleteDocument}>Delete document</button>
+        </div>
       {:else if modalType === 'toc'}
         {#if modalToc.length}
           <TocList items={modalToc} onpick={pickFromModal} />
@@ -301,6 +412,38 @@
     onconfirm={confirmRollback}
     onclose={closeRollback}
   />
+{/if}
+
+{#if confirmDraft}
+  {#if confirmDraft.kind === 'version'}
+    {@const n = confirmDraft.annotationCount}
+    <ConfirmSheet
+      title={`Delete ${confirmDraft.versionId}?`}
+      message={n > 0
+        ? `${confirmDraft.versionId} and the ${n} note${n === 1 ? '' : 's'} written on it are removed from the store.`
+        : n === 0
+          ? `${confirmDraft.versionId}'s snapshot is removed from the store; no notes were written on it.`
+          : `${confirmDraft.versionId}'s snapshot and any notes written on it are removed from the store.`}
+      detail="Later versions stay, its number is not reused, and rollback events that mention it are kept as the record."
+      confirmLabel={`Delete ${confirmDraft.versionId}`}
+      busy={confirming}
+      error={confirmError}
+      onconfirm={confirmDeleteVersion}
+      onclose={closeConfirm}
+    />
+  {:else}
+    {@const vc = confirmDraft.versionCount}
+    {@const nc = confirmDraft.noteCount}
+    <ConfirmSheet
+      title="Delete this document?"
+      message={`“${confirmDraft.title}” is removed from the library with its ${vc} version${vc === 1 ? '' : 's'}${nc ? ` and ${nc} note${nc === 1 ? '' : 's'}` : ''}. The markdown file and its store are deleted.`}
+      detail="This cannot be undone."
+      confirmLabel="Delete document"
+      error={confirmError}
+      onconfirm={confirmDeleteDocument}
+      onclose={closeConfirm}
+    />
+  {/if}
 {/if}
 
 <div class="toast" class:is-on={toastState.on} role="status" aria-live="polite">{toastState.text}</div>

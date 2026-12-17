@@ -2,7 +2,7 @@
   import { docUrl, fmtDateTime } from './format.js';
   import { handleNav } from './router.js';
 
-  let { content, events = [], canRollback = false, onrollback = null } = $props();
+  let { content, events = [], canRollback = false, onrollback = null, ondeleteversion = null } = $props();
 
   const rows = $derived([...content.versions].reverse());
   const activity = $derived([...events].reverse());
@@ -26,6 +26,9 @@
         <span class="hist-actions">
           {#if canRollback && onrollback}
             <button type="button" class="hist-action" onclick={() => onrollback(v)}>Roll back</button>
+          {/if}
+          {#if canRollback && ondeleteversion}
+            <button type="button" class="hist-action hist-action-danger" onclick={() => ondeleteversion(v)}>Delete</button>
           {/if}
           <a class="hist-action" {href} onclick={(e) => handleNav(e, href)}>Open</a>
         </span>

@@ -4,14 +4,29 @@ services:
       context: .
       args:
         COMMIT_SHA: "${COMMIT_SHA:-dev}"
-    ports:
-      - "3080:3080"
     environment:
       PORT: 3080
       DOCS_DIR: /docs
       DATA_DIR: /data
     volumes:
-      - ./docs:/docs
-      - ./data:/data
+      - "${DOCS_VOLUME:-./docs}:/docs"
+      - "${DATA_VOLUME:-./data}:/data"
     user: "${UID:-1000}:${GID:-1000}"
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3080/api/health').then((r) => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 3s
+
+  nginx:
+    build:
+      context: ./docker
+      dockerfile: nginx.Dockerfile
+    depends_on:
+      web:
+        condition: service_healthy
+    ports:
+      - "${PORT:-3080}:80"
     restart: unless-stopped
