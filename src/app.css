@@ -1508,6 +1508,31 @@ a {
   border-top: 1px solid var(--border);
 }
 
+.hist-retention {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 2px 0 12px;
+}
+
+.hist-retention-text {
+  font-size: 13.5px;
+  color: var(--muted);
+}
+
+.hist-retention-text strong {
+  font-weight: 600;
+  color: var(--text);
+}
+
+.hist-retention-btn {
+  flex: none;
+  padding: 6px 2px;
+  font-size: 13.5px;
+  color: var(--accent);
+}
+
 .text-btn.btn-danger:hover {
   color: var(--negative);
   text-decoration: underline;
@@ -1562,6 +1587,24 @@ a {
 
 .rollback-input {
   min-height: 64px;
+}
+
+.retention-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.composer-input.retention-input {
+  width: 112px;
+  min-height: 44px;
+  height: 44px;
+  padding: 8px 10px;
+}
+
+.retention-unit {
+  font-size: 15px;
+  color: var(--muted);
 }
 
 .modal .toc-link {

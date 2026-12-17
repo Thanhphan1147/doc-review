@@ -13,6 +13,7 @@
   import StateBlock from './lib/StateBlock.svelte';
   import HistoryList from './lib/HistoryList.svelte';
   import RollbackSheet from './lib/RollbackSheet.svelte';
+  import RetentionSheet from './lib/RetentionSheet.svelte';
   import ConfirmSheet from './lib/ConfirmSheet.svelte';
   import TocList from './lib/TocList.svelte';
   import SkeletonList from './lib/SkeletonList.svelte';
@@ -27,6 +28,9 @@
   let confirmDraft = $state(null); // { kind: 'version', ... } | { kind: 'doc', ... }
   let confirming = $state(false);
   let confirmError = $state(null);
+  let retentionDraft = $state(null); // { slug, current, versionCount }
+  let savingRetention = $state(false);
+  let retentionError = $state(null);
 
   const route = $derived(app.route);
   const modalType = $derived(app.modal?.type ?? null);
@@ -309,6 +313,63 @@
     }
   }
 
+  /* ---------- version retention (how many old versions a document keeps) ---------- */
+
+  function retentionErrorText(err) {
+    if (err instanceof ApiError) {
+      if (err.status === 0) return 'The server could not be reached. Nothing was changed.';
+      return err.message;
+    }
+    return 'Something went wrong while saving the limit.';
+  }
+
+  async function startRetention() {
+    const content = app.doc.content;
+    if (!content?.isHead) return;
+    app.modal = null;
+    retentionError = null;
+    await tick();
+    retentionDraft = {
+      slug: content.slug,
+      current: content.keepVersions ?? 10,
+      versionCount: content.versions.length,
+    };
+  }
+
+  function closeRetention() {
+    if (savingRetention) return;
+    retentionDraft = null;
+    retentionError = null;
+  }
+
+  async function confirmRetention(keepVersions) {
+    if (!retentionDraft || savingRetention) return;
+    const { slug } = retentionDraft;
+    savingRetention = true;
+    retentionError = null;
+    try {
+      const res = await api.setKeepVersions(slug, { keepVersions });
+      const n = res.pruned?.length ?? 0;
+      const versions = keepVersions === 1 ? '1 version' : `${keepVersions} versions`;
+      const prunedText = n === 1 ? '1 older version' : `${n} older versions`;
+      toast(n ? `Keeping the last ${versions} — ${prunedText} removed` : `Keeping the last ${versions}`);
+      retentionDraft = null;
+      // The head content carries keepVersions and the trimmed version list.
+      const [next, list] = await Promise.all([api.content(slug).catch(() => null), api.docs().catch(() => null)]);
+      if (next && app.doc.content?.slug === slug) {
+        app.doc = { ...app.doc, content: next };
+      }
+      if (list) {
+        app.docs = list.docs;
+        app.recent = list.recent || [];
+      }
+    } catch (err) {
+      retentionError = retentionErrorText(err);
+    } finally {
+      savingRetention = false;
+    }
+  }
+
   onMount(() => {
     const onNav = () => load();
     window.addEventListener('popstate', onNav);
@@ -388,6 +449,7 @@
           canRollback={app.doc.content.isHead}
           onrollback={startRollback}
           ondeleteversion={startDeleteVersion}
+          onretention={app.doc.content.isHead ? startRetention : null}
         />
         <div class="hist-foot">
           <button type="button" class="text-btn btn-danger" onclick={startDeleteDocument}>Delete document</button>
@@ -411,6 +473,18 @@
     error={rollbackError}
     onconfirm={confirmRollback}
     onclose={closeRollback}
+  />
+{/if}
+
+{#if retentionDraft}
+  <RetentionSheet
+    slug={retentionDraft.slug}
+    current={retentionDraft.current}
+    versionCount={retentionDraft.versionCount}
+    busy={savingRetention}
+    error={retentionError}
+    onconfirm={confirmRetention}
+    onclose={closeRetention}
   />
 {/if}
 

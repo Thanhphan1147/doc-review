@@ -90,4 +90,6 @@ export const api = {
   createDocument: (body) => sendJson('POST', '/api/docs', body),
   deleteDocument: (slug) => sendJson('DELETE', `/api/docs/${seg(slug)}`),
   deleteVersion: (slug, versionId) => sendJson('DELETE', `/api/docs/${seg(slug)}/versions/${seg(versionId)}`),
+  // Retention: how many of the newest versions a document keeps (default 10).
+  setKeepVersions: (slug, body) => sendJson('PATCH', `/api/docs/${seg(slug)}`, body),
 };

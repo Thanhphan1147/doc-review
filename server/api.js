@@ -39,6 +39,12 @@ export function createApiRouter(store) {
     res.json(store.deleteVersion(req.params.slug, req.params.versionId));
   }));
 
+  // A document's retention: how many of its newest versions are kept (default 10).
+  // Lowering the limit prunes the oldest non-head versions at once.
+  r.patch('/docs/:slug', wrap((req, res) => {
+    res.json(store.setKeepVersions(req.params.slug, req.body ?? {}));
+  }));
+
   r.get('/docs/:slug', wrap((req, res) => {
     res.json(store.getDoc(req.params.slug));
   }));

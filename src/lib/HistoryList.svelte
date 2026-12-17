@@ -2,11 +2,21 @@
   import { docUrl, fmtDateTime } from './format.js';
   import { handleNav } from './router.js';
 
-  let { content, events = [], canRollback = false, onrollback = null, ondeleteversion = null } = $props();
+  let { content, events = [], canRollback = false, onrollback = null, ondeleteversion = null, onretention = null } = $props();
 
   const rows = $derived([...content.versions].reverse());
   const activity = $derived([...events].reverse());
+  const keep = $derived(content.keepVersions ?? 10);
 </script>
+
+{#if onretention}
+  <div class="hist-retention">
+    <span class="hist-retention-text">
+      Keeps the last <strong>{keep}</strong> {keep === 1 ? 'version' : 'versions'}
+    </span>
+    <button type="button" class="text-btn hist-retention-btn" onclick={onretention}>Change</button>
+  </div>
+{/if}
 
 <ul class="hist-list">
   {#each rows as v (v.id)}
