@@ -14,7 +14,7 @@ The UI is a **Svelte 5** single-page app (runes, no SvelteKit) built with
 `src/app.css`; the server is Express 5 + markdown-it, no other runtime
 dependencies.
 
-## What exists today (steps 1–4)
+## What exists today (steps 1–5)
 
 - **Reader.** Document list with section and word counts and a latest-version
   column; a reading view with a contents rail on wide screens and a Contents
@@ -25,7 +25,7 @@ dependencies.
   while scrolling is off, whole-section selections from a heading in annotate/delete, a bottom-sheet
   composer for notes, an editor sheet for replacements or a confirmation sheet for deletions, saved
   highlights in two colours, tap a highlight to edit or delete, a copy button on every section.
-- **Build version.** The app's version and short commit (`v0.5.0 · <short commit>`) sit at the bottom of
+- **Build version.** The app's version and short commit (`v0.6.0 · <short commit>`) sit at the bottom of
   the screen — pinned to the bottom of the sidebar on wide screens, at the end of the page on
   phones and tablets — so a deployed demo can be told apart at a glance. Vite bakes it in from
   `package.json` and `git rev-parse --short HEAD` (or the `VITE_COMMIT_SHA` / `COMMIT_SHA` build
@@ -55,6 +55,12 @@ dependencies.
   versions via `POST /api/docs/:slug/versions`, rollback with a required reason from the History
   sheet (`POST /api/docs/:slug/rollbacks`), the rollback events (`GET .../events`, shown as
   History's **Activity** list) and `GET .../rejections` for the next run.
+- **Documents** (below): **Add document** on the list page uploads a `.md` as a new
+  document's first version (`POST /api/docs`); History's **Delete document** removes a
+  document with its versions and notes, and **Delete** on a History row removes an old
+  revision with the notes written on it (`DELETE /api/docs/:slug`,
+  `DELETE /api/docs/:slug/versions/:versionId`). Reading never scrolls sideways: phones
+  stack table rows as labelled cards and wrap long code lines.
 
 Not built yet: the version diff view.
 
@@ -112,6 +118,40 @@ curl -s -X POST localhost:3080/api/docs/release-0-4-draft/rollbacks \
   -H 'content-type: application/json' -d '{"versionId":"v4","toVersionId":"v3","reason":"Lost the upgrade steps"}'
 curl -s localhost:3080/api/docs/release-0-4-draft/rejections
 ```
+
+## Documents: upload, delete, old revisions
+
+- **Add document.** The Documents page has an **Add document** button (a file picker for
+  `.md` files). The browser reads the file text and posts `{filename, markdown}` to
+  `POST /api/docs`. The server derives the slug from the file name (`Roadmap notes.md` →
+  `roadmap-notes`), takes the title from the leading H1 (or the humanised slug), writes
+  the mirror `DOCS_DIR/<slug>.md` and `DATA_DIR/<slug>/versions/v1.md`, and answers
+  `201 {doc}` with a `Location`. A second upload whose slug already exists is
+  `409 document_exists`; a name that is not `.md` or has no usable characters is
+  `400 invalid_document`; blank markdown is `400 invalid_markdown` and more than
+  512 000 characters `422 cannot_create`. On success the reader opens the new document.
+- **Delete a document.** History's footer has **Delete document**. A confirmation sheet
+  names the document, counts its versions and notes, and says the markdown file and its
+  store are deleted (focus starts on Cancel). Confirming calls `DELETE /api/docs/:slug`,
+  which removes the mirror and `DATA_DIR/<slug>/` (snapshots, notes, events) and returns
+  `{slug, deleted: true}`; the reader returns to the list with a toast.
+- **Delete an old revision.** Every non-head row in History (while viewing the head) has
+  a **Delete** action next to Roll back and Open. The confirmation sheet names the
+  revision, says how many notes are written on it and that they are removed with it, and
+  notes that later versions stay, the number is not reused, and rollback events that
+  mention it are kept as the record. Confirming calls
+  `DELETE /api/docs/:slug/versions/:versionId` → `{versionId, notesRemoved, doc}`; the
+  head itself is `422 cannot_delete_head` (roll back first) and an unknown id is
+  `404 version_not_found`. Deleting never renumbers: `meta.json` keeps a `nextVersion`
+  high-water mark, so after removing v1 and v2 from a three-version document the next
+  version is still `v4`.
+- **Reading never scrolls sideways.** Wide content stays inside the column: in `.prose`
+  long tokens break (`overflow-wrap: anywhere`), code blocks wrap instead of scrolling
+  (`white-space: pre-wrap`), and below 700 px every table row becomes a stacked card
+  whose cells are labelled from their column headers (`data-label` stamped by the
+  markdown renderer, shown through `td::before`) so a five-column table reads at 320 px
+  without a horizontal scroll. The `.table-wrap` frame stays as the scroll fallback on
+  wider screens.
 
 ## Annotate, update and delete modes
 
@@ -277,7 +317,10 @@ HTML page — so a stale page fails loudly rather than rendering blank.
 | Method | Path | Returns |
 | --- | --- | --- |
 | GET | `/api/health` | `{ok, docs}` |
-| GET | `/api/docs` | `{docs: [{slug, title, headVersionId, versionCount, sectionCount, words, annotationCount, ready, createdAt, updatedAt}], recent: [{slug, title, versionId, baseId, isHead, createdAt, note}]}` |
+| GET | `/api/docs` | `{docs: [{slug, title, headVersionId, versionCount, sectionCount, words, annotationCount, ready, createdAt, updatedAt}], recent: [{slug, title, versionId, baseId, isHead, createdAt, note}]}` — `?ready=1` (`true`) narrows `docs` to the documents marked ready |
+| POST | `/api/docs` | `201 {doc}` + `Location` — add a document from an uploaded `.md`: body `{filename, markdown}`; the slug comes from the file name (`409 document_exists`, `400 invalid_document` / `invalid_markdown`, `422 cannot_create`) |
+| DELETE | `/api/docs/:slug` | `{slug, deleted: true}` — removes the document, its mirror file and its store (versions, notes, events); `404 doc_not_found` |
+| DELETE | `/api/docs/:slug/versions/:versionId` | `{versionId, notesRemoved, doc}` — removes an old revision, its snapshot and the notes written on it; the head is `422 cannot_delete_head`, an unknown id `404 version_not_found` |
 | GET | `/api/docs/:slug` | Doc metadata with `versions[]` (`id, baseId, createdAt, note, isHead, annotationCount`), `ready`, `readyAt` |
 | GET | `/api/docs/:slug/content?version=` | `{versionId, headVersionId, isHead, baseId, createdAt, note, ready, readyAt, title, markdown, html, lineCount, words, sections, titleSection, versions}` — `html` is rendered and anchor-tagged; default version is head |
 | GET | `/api/docs/:slug/versions` | `{slug, versions[]}` |
@@ -357,12 +400,12 @@ server/        config.js · markdown.js (render + sections) · deletion.js (offs
 src/           main.js · App.svelte · app.css (plain CSS, design tokens)
   lib/         api.js · router.js · format.js · icons.js · state.svelte.js · toast.svelte.js · version.js
                annotate.js (gesture engine) · textmap.js (text offsets ↔ DOM ranges) · snap.js
-               DocList.svelte · Reader.svelte · Composer.svelte · UpdateSheet.svelte · DeleteConfirm.svelte · RollbackSheet.svelte · Sidebar.svelte · Topbar.svelte · HistoryList.svelte
+               DocList.svelte · Reader.svelte · Composer.svelte · UpdateSheet.svelte · DeleteConfirm.svelte · RollbackSheet.svelte · ConfirmSheet.svelte · Sidebar.svelte · Topbar.svelte · HistoryList.svelte
                TocList.svelte · StateBlock.svelte · SkeletonList.svelte · SkeletonReader.svelte · BrandMark.svelte
 public/fonts/  IBM Plex Sans + IBM Plex Mono (self-hosted, copied to dist/ by Vite)
 index.html · vite.config.js
 docs/          three sample markdown files
-test/          markdown.test.js · store.test.js · api.test.js · snap.test.js · delete.test.js · deletion.api.test.js · update.test.js · update.api.test.js · content-range.test.js · static.test.js · handoff.test.js · handoff.api.test.js (node --test)
+test/          markdown.test.js · store.test.js · api.test.js · snap.test.js · delete.test.js · deletion.api.test.js · update.test.js · update.api.test.js · content-range.test.js · static.test.js · handoff.test.js · handoff.api.test.js · lifecycle.test.js · lifecycle.api.test.js (node --test)
 Dockerfile (multi-stage: Vite build → runtime image) · docker-compose.yml · .github/workflows/ci.yml
 ```
 
@@ -373,7 +416,7 @@ npm test           # API tests use a temp stand-in for dist/, so no build is nee
 npm run build      # the client build; CI runs this before the tests
 ```
 
-128 tests on the Node test runner: section extraction (nesting, setext, fences,
+142 tests on the Node test runner: section extraction (nesting, setext, fences,
 front matter, duplicates, sources), the version store (import, register,
 conflicts, mirrors, re-init warnings, recent versions, annotations and their
 head-version lock), the HTTP API (shapes, 404/409/400 codes, ETag/304, SPA
@@ -397,7 +440,14 @@ versions with note caps and stale bases, rollback moving the head, recording the
 event and keeping the rejected version and its locked notes, rollback
 validation, stacked rollbacks and the last-five rejections — plus
 `handoff.api.test.js`: 200/201/400/404/409/413/422 routes, ready ETag changes,
-Location headers, mirror rewritten, numbering after a rollback).
+Location headers, mirror rewritten, numbering after a rollback), and the
+document lifecycle (`lifecycle.test.js`: uploading a document with its mirror
+and title fallback, name/markdown validation and duplicate slugs, deleting a
+document and its store, deleting an old revision with its notes while refusing
+the head, numbers never reused after deletions and rollbacks, the ready-only
+listing — plus `lifecycle.api.test.js`: 201 + Location on upload, 400/409/422
+refusals, document delete 200/404, version delete 200/404/422, `?ready=1`
+filtering), plus the table `data-label` tests in `markdown.test.js`.
 
 ## Demo data
 
@@ -410,7 +460,10 @@ version view have something real to show. The demo's `release-0-4-draft` (v3)
 also carries three notes written through `POST .../annotations` — two range
 notes (the passage about annotations surviving a rewrite, and the rollback
 bullet) and one section note on `## Summary` — so both mark colours are visible
-on first open. A fresh checkout starts with no notes.
+on first open. A fresh checkout starts with no notes. The deployed demo also carries
+the ISD314 signed-URL spec (`isd314-signed-urls`, added as v1 with a title line so
+the reader has a heading) and an agent version on `reading-flow-notes` from the
+review-agent cron job; neither is in the repo's `docs/`.
 
 ## Design notes
 
@@ -426,10 +479,25 @@ and History so the row still fits a 360 px screen. The hand-off reuses what was
 already there: the **Ready for review** pill is the positive pill (`--pill-positive-*`),
 the History **Activity** rows reuse the history row geometry (version id in mono, like
 `hist-v`), and the rollback sheet reuses the composer's modal, field and button styles
-(the pair of versions is a `--raised` block, not a table). The build id in the sidebar foot / page foot is mono (its two lines
+(the pair of versions is a `--raised` block, not a table). The document lifecycle reuses
+the same shapes: **Add document** is the outlined button from the hand-off row, the
+confirm sheets share the composer's modal and the delete sheet's filled negative button
+(focus starts on Cancel), the History **Delete** action is the accent action in the
+negative colour, and the History footer's **Delete document** is a `btn-danger` text
+button under a hairline. Phones don't squeeze a table into a sideways scroll: below
+700 px each row is a `--border` card whose cells carry their column header as a small
+muted label (`data-label` from the renderer), the header row is hidden, and cells read
+left even where markdown-it centres a column; code blocks wrap (`pre-wrap`) and long
+tokens break (`overflow-wrap: anywhere`) so the document itself never scrolls sideways.
+The build id in the sidebar foot / page foot is mono (its two lines
 carry `taste-skill-ignore`). Lint (`--app`): 0 FAIL, 11 WARN (9 × mono, the dealt face for
 ids/code, the version pair included; 1 × shadow, on the dialog; 1 × em-dash, from the
-copy). Inspector: reader 0 FAIL / 0 WARN;
-document list 0 FAIL / 1 WARN — `hero-void` (the white sheet is the library's
-page surface and three sample documents cannot fill a 900 px viewport; content
-spans both columns from the top).
+copy). Inspector on the reader (`release-0-4-draft`): 0 FAIL / 0 WARN. Inspector on the
+document list: 0 FAIL / 2 WARN — `hero-void` (the white sheet is the library's page
+surface and a handful of documents cannot fill a 900 px viewport; content spans both
+columns from the top) and `tiny-text` (47 % under 13 px: the list's metadata columns —
+version, date, latest-version notes — are 12 px labels, the app-screen meta size).
+Inspecting a long uploaded spec (`isd314-signed-urls`) shows two document-content
+findings and three content-shape WARNs we do not style away: `example.com` in its
+sample URLs, a 54-character title wrapping to three lines at 390 px, its own multiple
+H1s, and numeric cells in its tables.

@@ -13,9 +13,64 @@ md.renderer.rules.link_open = (tokens, idx, options, env, self) => {
   return self.renderToken(tokens, idx, options);
 };
 
-// Tables scroll inside their own frame on narrow screens.
+/**
+ * Give every data cell its column's header as `data-label`, so the phone layout
+ * can stack a row as labelled cards ("Parameter: st, Required: Yes, …") instead
+ * of squeezing the table into a sideways scroll.
+ */
+function labelTableCells(tokens, start) {
+  let depth = 0;
+  let end = tokens.length;
+  for (let i = start; i < tokens.length; i++) {
+    if (tokens[i].type === 'table_open') depth += 1;
+    else if (tokens[i].type === 'table_close') {
+      depth -= 1;
+      if (depth === 0) {
+        end = i;
+        break;
+      }
+    }
+  }
+  const headers = [];
+  let inHead = false;
+  for (let i = start + 1; i < end; i++) {
+    const t = tokens[i];
+    if (t.type === 'thead_open') {
+      inHead = true;
+      continue;
+    }
+    if (t.type === 'thead_close') {
+      inHead = false;
+      continue;
+    }
+    if (inHead && t.type === 'th_open') {
+      const inline = tokens[i + 1];
+      const raw =
+        inline && inline.type === 'inline'
+          ? md.renderer.renderInlineAsText(inline.children, md.options, {})
+          : '';
+      headers.push(raw.replace(/\s+/g, ' ').trim());
+    }
+  }
+  if (!headers.some(Boolean)) return;
+  let col = 0;
+  for (let i = start + 1; i < end; i++) {
+    const t = tokens[i];
+    if (t.type === 'tr_open') {
+      col = 0;
+    } else if (t.type === 'td_open') {
+      const label = headers[col];
+      if (label) t.attrSet('data-label', label);
+      col += 1;
+    }
+  }
+}
+
+// Tables live in their own frame; on phones they become stacked cards (see
+// app.css), and on wider screens the frame is the fallback scroll box.
 md.renderer.rules.table_open = (tokens, idx) => {
   const t = tokens[idx];
+  labelTableCells(tokens, idx);
   const extra = ['data-line', 'data-section']
     .map((k) => (t.attrGet(k) ? ` ${k}="${t.attrGet(k)}"` : ''))
     .join('');

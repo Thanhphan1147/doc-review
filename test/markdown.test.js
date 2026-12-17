@@ -151,6 +151,21 @@ test('tables are wrapped so they scroll inside their own frame', () => {
   assert.match(r.html, /<\/table><\/div>/);
 });
 
+test('table data cells carry their column header as data-label for the stacked phone layout', () => {
+  const r = renderMarkdown('# T\n\n| A | `B` |\n| --- | :---: |\n| 1 | 2 |\n| 3 | 4 |\n');
+  assert.match(r.html, /<td data-label="A">1<\/td>/);
+  assert.match(r.html, /<td style="text-align:center" data-label="B">2<\/td>/);
+  assert.match(r.html, /<td data-label="A">3<\/td>/);
+  assert.match(r.html, /<td style="text-align:center" data-label="B">4<\/td>/);
+  assert.equal(/<th[^>]*data-label/.test(r.html), false);
+});
+
+test('an empty header column adds no label and empty cells stay empty', () => {
+  const r = renderMarkdown('# T\n\n|  | B |\n| --- | --- |\n| 1 | 2 |\n');
+  assert.match(r.html, /<td>1<\/td>/);
+  assert.match(r.html, /<td data-label="B">2<\/td>/);
+});
+
 test('external links open in a new tab, anchors do not', () => {
   const r = renderMarkdown('[out](https://example.org) and [in](#section)');
   assert.match(r.html, /<a href="https:\/\/example\.org" target="_blank" rel="noopener noreferrer">/);

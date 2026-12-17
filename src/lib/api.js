@@ -70,4 +70,8 @@ export const api = {
   markReady: (slug, body) => sendJson('POST', `/api/docs/${seg(slug)}/ready`, body),
   events: (slug) => getJson(`/api/docs/${seg(slug)}/events`),
   rollback: (slug, body) => sendJson('POST', `/api/docs/${seg(slug)}/rollbacks`, body),
+  // Document lifecycle: add a .md as a new document, delete a document, delete an old revision.
+  createDocument: (body) => sendJson('POST', '/api/docs', body),
+  deleteDocument: (slug) => sendJson('DELETE', `/api/docs/${seg(slug)}`),
+  deleteVersion: (slug, versionId) => sendJson('DELETE', `/api/docs/${seg(slug)}/versions/${seg(versionId)}`),
 };

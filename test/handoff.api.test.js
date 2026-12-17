@@ -161,7 +161,7 @@ test('POST /versions registers an agent version, clears ready and rejects stale 
 test('POST /versions refuses a body over the JSON limit with 413', async () => {
   const s = await makeServer({ 'quarter-notes.md': DOC });
   try {
-    const { res, json } = await post(s, '/api/docs/quarter-notes/versions', { baseId: 'v1', markdown: 'x'.repeat(1_100_000) });
+    const { res, json } = await post(s, '/api/docs/quarter-notes/versions', { baseId: 'v1', markdown: 'x'.repeat(2_100_000) });
     assert.equal(res.status, 413);
     assert.equal(json.error.code, 'payload_too_large');
     assert.equal((await get(s, '/api/docs/quarter-notes')).json.headVersionId, 'v1');

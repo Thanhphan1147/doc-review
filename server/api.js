@@ -12,14 +12,31 @@ const wrap = (fn) => (req, res, next) => {
 
 export function createApiRouter(store) {
   const r = express.Router();
-  r.use(express.json({ limit: '1mb' }));
+  r.use(express.json({ limit: '2mb' }));
 
   r.get('/health', (req, res) => {
     res.json({ ok: true, docs: store.listDocs().length });
   });
 
   r.get('/docs', wrap((req, res) => {
-    res.json({ docs: store.listDocs(), recent: store.recentVersions() });
+    const wantReady = req.query.ready === '1' || req.query.ready === 'true';
+    res.json({ docs: store.listDocs(wantReady ? { ready: true } : undefined), recent: store.recentVersions() });
+  }));
+
+  // Adding a document from the UI: the first version is the uploaded .md text.
+  r.post('/docs', wrap((req, res) => {
+    const { doc } = store.createDocument(req.body ?? {});
+    res.status(201).location(`/api/docs/${encodeURIComponent(doc.slug)}`).json({ doc });
+  }));
+
+  // Deleting a document removes it from the library and the store.
+  r.delete('/docs/:slug', wrap((req, res) => {
+    res.json(store.deleteDocument(req.params.slug));
+  }));
+
+  // Deleting an old revision removes that snapshot and the notes written on it.
+  r.delete('/docs/:slug/versions/:versionId', wrap((req, res) => {
+    res.json(store.deleteVersion(req.params.slug, req.params.versionId));
   }));
 
   r.get('/docs/:slug', wrap((req, res) => {

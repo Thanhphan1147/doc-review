@@ -14,6 +14,7 @@ export class HttpError extends Error {
 
 const VERSION_ID = /^v([1-9][0-9]*)$/;
 const MAX_AGENT_MARKDOWN = 256_000;
+const MAX_DOC_MARKDOWN = 512_000;
 const MAX_NOTE = 300;
 const MAX_REASON = 500;
 const REJECTION_LIMIT = 5;
@@ -69,6 +70,14 @@ export function createStore({ docsDir, dataDir }) {
       if (m) max = Math.max(max, Number(m[1]));
     }
     return max + 1;
+  }
+
+  // Version numbers are never reused: deleting an old snapshot leaves its number
+  // retired (meta.nextVersion carries the high-water mark across restarts).
+  function takeVersionNumber(meta) {
+    const n = Math.max(Number.isInteger(meta.nextVersion) ? meta.nextVersion : 0, nextVersionNumber(meta));
+    meta.nextVersion = n + 1;
+    return `v${n}`;
   }
 
   function requireMeta(slug) {
@@ -135,6 +144,7 @@ export function createStore({ docsDir, dataDir }) {
       updatedAt: now,
       head: 'v1',
       readyAt: null,
+      nextVersion: 2,
       versions: [{ id: 'v1', baseId: null, createdAt: now, note: null }],
     };
     fs.mkdirSync(versionsDir(slug), { recursive: true });
@@ -144,6 +154,82 @@ export function createStore({ docsDir, dataDir }) {
     writeJson(eventsPath(slug), { events: [] });
     metas.set(slug, meta);
     return meta;
+  }
+
+  /**
+   * Add a document from an uploaded .md file: the first version is the markdown
+   * as given, the mirror is written into the docs directory, and the store
+   * carries it like any other document. The slug comes from the file name.
+   */
+  function createDocument({ filename, markdown } = {}) {
+    const rawName = typeof filename === 'string' ? filename.trim() : '';
+    if (!rawName) throw new HttpError(400, 'invalid_document', 'An upload needs a file name');
+    if (!/\.md$/i.test(rawName)) throw new HttpError(400, 'invalid_document', 'Only .md files can be added');
+    const slug = slugify(rawName.replace(/\.md$/i, ''));
+    if (!slug) throw new HttpError(400, 'invalid_document', 'The file name has no usable characters for a document name');
+    if (metas.has(slug) || fs.existsSync(mirrorPath(`${slug}.md`))) {
+      throw new HttpError(409, 'document_exists', `A document named "${slug}" already exists`);
+    }
+    if (typeof markdown !== 'string' || !markdown.trim()) {
+      throw new HttpError(400, 'invalid_markdown', 'A document needs markdown content');
+    }
+    if (markdown.length > MAX_DOC_MARKDOWN) {
+      throw new HttpError(422, 'cannot_create', `The document is too long (${MAX_DOC_MARKDOWN} characters max)`);
+    }
+    const parsed = renderMarkdown(markdown, { omitTitle: true });
+    const now = iso();
+    const meta = {
+      slug,
+      title: parsed.title ?? humanize(slug),
+      sourceFile: `${slug}.md`,
+      createdAt: now,
+      updatedAt: now,
+      head: 'v1',
+      readyAt: null,
+      nextVersion: 2,
+      versions: [{ id: 'v1', baseId: null, createdAt: now, note: null }],
+    };
+    fs.mkdirSync(versionsDir(slug), { recursive: true });
+    fs.writeFileSync(versionPath(slug, 'v1'), markdown);
+    writeJson(metaPath(slug), meta);
+    writeJson(annotationsPath(slug), { annotations: [] });
+    writeJson(eventsPath(slug), { events: [] });
+    fs.writeFileSync(mirrorPath(meta.sourceFile), markdown);
+    metas.set(slug, meta);
+    return { doc: getDoc(slug) };
+  }
+
+  /** Remove a document: the mirror file, its store directory, and its place in memory. */
+  function deleteDocument(slug) {
+    const meta = requireMeta(slug);
+    fs.rmSync(mirrorPath(meta.sourceFile), { force: true });
+    fs.rmSync(docDir(slug), { recursive: true, force: true });
+    metas.delete(slug);
+    return { slug, deleted: true };
+  }
+
+  /**
+   * Remove one old revision: its snapshot and the notes written on it. The head
+   * is never deletable (roll back first); rollback events that mention the
+   * version stay as the record, and version numbers are not reused.
+   */
+  function deleteVersion(slug, versionId) {
+    const meta = requireMeta(slug);
+    if (typeof versionId !== 'string' || !versionId.trim()) {
+      throw new HttpError(400, 'invalid_version', 'A version id is required');
+    }
+    const version = resolveVersion(meta, versionId.trim());
+    if (version.id === meta.head) {
+      throw new HttpError(422, 'cannot_delete_head', `Version "${version.id}" is current — roll back first to remove it`);
+    }
+    fs.rmSync(versionPath(slug, version.id), { force: true });
+    meta.versions = meta.versions.filter((v) => v.id !== version.id);
+    writeJson(metaPath(slug), meta);
+    const data = readAnnotations(slug);
+    const kept = data.annotations.filter((a) => a.versionId !== version.id);
+    const notesRemoved = data.annotations.length - kept.length;
+    if (notesRemoved) writeJson(annotationsPath(slug), { annotations: kept });
+    return { versionId: version.id, notesRemoved, doc: getDoc(slug) };
   }
 
   function init() {
@@ -206,9 +292,10 @@ export function createStore({ docsDir, dataDir }) {
     return warnings;
   }
 
-  function listDocs() {
+  function listDocs({ ready } = {}) {
     const docs = [];
     for (const meta of [...metas.values()].sort((a, b) => a.title.localeCompare(b.title))) {
+      if (ready && !meta.readyAt) continue;
       const head = resolveVersion(meta, meta.head);
       const content = buildContent(meta, head);
       const annotations = readAnnotations(meta.slug).annotations;
@@ -571,7 +658,7 @@ export function createStore({ docsDir, dataDir }) {
     if (typeof markdown !== 'string' || !markdown.trim()) {
       throw new HttpError(400, 'invalid_markdown', 'A new version needs markdown content');
     }
-    const id = `v${nextVersionNumber(meta)}`;
+    const id = takeVersionNumber(meta);
     fs.mkdirSync(versionsDir(slug), { recursive: true });
     fs.writeFileSync(versionPath(slug, id), markdown);
     // Keep creation times strictly increasing so history and the activity column sort stably.
@@ -694,6 +781,9 @@ export function createStore({ docsDir, dataDir }) {
     getRejections,
     deleteText,
     updateText,
+    createDocument,
+    deleteDocument,
+    deleteVersion,
     warnings,
   };
 }
