@@ -1,7 +1,7 @@
 <script>
   import { api, ApiError } from './api.js';
   import { app } from './state.svelte.js';
-  import { docUrl, flattenSections, scrollToSection } from './format.js';
+  import { docUrl, flattenSections, fmtDateTime, scrollToSection } from './format.js';
   import { handleNav } from './router.js';
   import { ICON_CHEVRON, ICON_COPY, ICON_HISTORY } from './icons.js';
   import { createTextMap } from './textmap.js';
@@ -36,11 +36,14 @@
   let updateDraft = $state(null);
   let updating = $state(false);
   let updateError = $state(null);
+  let markingReady = $state(false);
 
   const slug = $derived(encodeURIComponent(content.slug));
   const ts = $derived(content.titleSection);
   const allSections = $derived(flattenSections(content.sections));
   const tocItems = $derived(allSections.filter((s) => !s.isTitle));
+  const isReady = $derived(Boolean(content.ready));
+  const readyAt = $derived(content.readyAt ?? null);
 
   function sectionPath(id) {
     const s = allSections.find((x) => x.id === id);
@@ -85,6 +88,15 @@
   $effect(() => {
     const on = mode !== 'read';
     engine?.setMode(on, mode);
+  });
+
+  // A new head arriving in place (an edit saved or a rollback) lands in read
+  // mode with no leftover preview.
+  $effect(() => {
+    void content.versionId;
+    mode = 'read';
+    liveInfo = null;
+    engine?.clearLive();
   });
 
   // The version / Annotate / History row sticks to the top of the sheet while
@@ -367,6 +379,38 @@
       .catch(() => {});
   }
 
+  /* ---------- hand-off: ready for review ---------- */
+
+  async function markReady() {
+    if (markingReady || isReady) return;
+    markingReady = true;
+    try {
+      const res = await api.markReady(content.slug, { versionId: content.versionId });
+      app.doc = {
+        ...app.doc,
+        content: { ...content, ready: res.ready, readyAt: res.readyAt },
+      };
+      toast(`Marked ${content.versionId} ready for review`);
+      api
+        .docs()
+        .then((list) => {
+          app.docs = list.docs;
+          app.recent = list.recent || [];
+        })
+        .catch(() => {});
+    } catch (err) {
+      if (err instanceof ApiError) {
+        if (err.status === 0) toast('The server could not be reached. Nothing was marked ready.');
+        else if (err.code === 'version_conflict') toast('This version is no longer current. Reload the document to mark the latest version ready.');
+        else toast(err.message);
+      } else {
+        toast('Something went wrong while marking this ready.');
+      }
+    } finally {
+      markingReady = false;
+    }
+  }
+
   /* ---------- update mode ---------- */
 
   function openUpdate(draft) {
@@ -564,6 +608,20 @@
     {:else}
       <p class="gesture-hint">Tap <strong>Annotate</strong> to add a note, <strong>Update</strong> to rewrite a passage, or <strong>Delete</strong> to remove one — then swipe over the text. A heading takes its whole section (Update edits just the heading, within one section).</p>
     {/if}
+  {/if}
+
+  {#if content.isHead && mode === 'read'}
+    <div class="handoff" class:is-ready={isReady}>
+      {#if isReady}
+        <span class="pill pill-positive">Ready for review</span>
+        <span class="handoff-text">Waiting for the agent — marked {fmtDateTime(readyAt)}. A new version clears it.</span>
+      {:else}
+        <button type="button" class="btn-outline" onclick={markReady} disabled={markingReady}>
+          {markingReady ? 'Marking…' : 'Ready for review'}
+        </button>
+        <span class="handoff-text">Marks {content.versionId} as waiting for the agent to pick up.</span>
+      {/if}
+    </div>
   {/if}
 
 

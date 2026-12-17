@@ -12,7 +12,7 @@ const wrap = (fn) => (req, res, next) => {
 
 export function createApiRouter(store) {
   const r = express.Router();
-  r.use(express.json({ limit: '64kb' }));
+  r.use(express.json({ limit: '1mb' }));
 
   r.get('/health', (req, res) => {
     res.json({ ok: true, docs: store.listDocs().length });
@@ -63,6 +63,12 @@ export function createApiRouter(store) {
     res.json(store.getEvents(req.params.slug));
   }));
 
+  // The reviewer's rejection record: the last few rollbacks with their reasons,
+  // newest first — what the next agent run reads before it tries again.
+  r.get('/docs/:slug/rejections', wrap((req, res) => {
+    res.json(store.getRejections(req.params.slug));
+  }));
+
   // A deletion is reviewer edit: it removes the selected text from the head
   // version and registers the result as a new version.
   r.post('/docs/:slug/deletions', wrap((req, res) => {
@@ -80,6 +86,29 @@ export function createApiRouter(store) {
     res
       .status(201)
       .location(`/api/docs/${encodeURIComponent(req.params.slug)}/content?version=${encodeURIComponent(result.version.id)}`)
+      .json(result);
+  }));
+
+  // The hand-off: the reviewer marks the head ready for an agent to pick up,
+  // the agent registers the next version on top of it, and the reviewer can
+  // roll that back with a reason the next run reads.
+  r.post('/docs/:slug/ready', wrap((req, res) => {
+    res.json(store.markReady(req.params.slug, req.body ?? {}));
+  }));
+
+  r.post('/docs/:slug/versions', wrap((req, res) => {
+    const result = store.registerAgentVersion(req.params.slug, req.body ?? {});
+    res
+      .status(201)
+      .location(`/api/docs/${encodeURIComponent(req.params.slug)}/content?version=${encodeURIComponent(result.version.id)}`)
+      .json(result);
+  }));
+
+  r.post('/docs/:slug/rollbacks', wrap((req, res) => {
+    const result = store.rollback(req.params.slug, req.body ?? {});
+    res
+      .status(201)
+      .location(`/api/docs/${encodeURIComponent(req.params.slug)}/content?version=${encodeURIComponent(result.event.to)}`)
       .json(result);
   }));
 
@@ -114,6 +143,10 @@ export function errorHandler(err, req, res, next) {
   }
   if (err.type === 'entity.parse.failed' || err instanceof SyntaxError) {
     res.status(400).json({ error: { code: 'invalid_json', message: 'Request body is not valid JSON' } });
+    return;
+  }
+  if (err.type === 'entity.too.large') {
+    res.status(413).json({ error: { code: 'payload_too_large', message: 'Request body is too large' } });
     return;
   }
   console.error(err);

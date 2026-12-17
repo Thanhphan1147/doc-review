@@ -13,6 +13,10 @@ export class HttpError extends Error {
 }
 
 const VERSION_ID = /^v([1-9][0-9]*)$/;
+const MAX_AGENT_MARKDOWN = 256_000;
+const MAX_NOTE = 300;
+const MAX_REASON = 500;
+const REJECTION_LIMIT = 5;
 
 function iso() {
   return new Date().toISOString();
@@ -99,6 +103,8 @@ export function createStore({ docsDir, dataDir }) {
       baseId: version.baseId,
       createdAt: version.createdAt,
       note: version.note ?? null,
+      ready: Boolean(meta.readyAt),
+      readyAt: meta.readyAt ?? null,
       title: parsed.title ?? meta.title,
       markdown,
       html: parsed.html,
@@ -432,6 +438,127 @@ export function createStore({ docsDir, dataDir }) {
   }
 
   /**
+   * The reviewer hands the document to the agent: the head is waiting for
+   * review. Idempotent — marking an already-ready head keeps the original
+   * timestamp. Registering a version (reviewer edit, agent version or
+   * rollback) clears it.
+   */
+  function markReady(slug, { versionId } = {}) {
+    const meta = requireMeta(slug);
+    const target = versionId === undefined || versionId === null || versionId === 'head' ? meta.head : String(versionId);
+    if (target !== meta.head) {
+      throw new HttpError(409, 'version_conflict', `Version "${target}" is not the current head "${meta.head}"`);
+    }
+    if (!meta.readyAt) {
+      meta.readyAt = iso();
+      writeJson(metaPath(slug), meta);
+    }
+    return getReady(slug);
+  }
+
+  /**
+   * A version registered by an agent working outside this app: the next
+   * snapshot on top of the head, with the agent's own note. The caller names
+   * the base it worked from — a stale base is a 409, so a run that missed a
+   * newer version never overwrites it. Clears the ready flag.
+   */
+  function registerAgentVersion(slug, { baseId, markdown, note } = {}) {
+    const meta = requireMeta(slug);
+    if (typeof baseId !== 'string' || !baseId.trim()) {
+      throw new HttpError(400, 'invalid_version', 'A new version needs baseId — the head version it was generated from');
+    }
+    if (baseId !== meta.head) {
+      throw new HttpError(409, 'version_conflict', `Base version "${baseId}" is not the current head "${meta.head}"`);
+    }
+    if (typeof markdown !== 'string' || !markdown.trim()) {
+      throw new HttpError(400, 'invalid_markdown', 'A new version needs markdown content');
+    }
+    if (markdown.length > MAX_AGENT_MARKDOWN) {
+      throw new HttpError(422, 'cannot_register', `The markdown is too long (${MAX_AGENT_MARKDOWN} characters max)`);
+    }
+    let cleanNote = null;
+    if (note !== undefined && note !== null) {
+      if (typeof note !== 'string') throw new HttpError(400, 'invalid_note', 'The note must be text');
+      const trimmed = note.trim();
+      if (trimmed) cleanNote = trimmed.length > MAX_NOTE ? `${trimmed.slice(0, MAX_NOTE - 1)}…` : trimmed;
+    }
+    if (markdown === readVersionMarkdown(slug, meta.head)) {
+      throw new HttpError(422, 'cannot_register', 'The new version is identical to the current head');
+    }
+    return registerVersion(slug, { baseId, markdown, note: cleanNote });
+  }
+
+  /**
+   * Move the head back to an earlier version and record why. The rejected
+   * version keeps its snapshot and its notes — it is the evidence the next
+   * run reads. Nothing is deleted; the next version registered after a
+   * rollback continues the numbering (vN+1) on top of the restored head.
+   */
+  function rollback(slug, { versionId, toVersionId, reason } = {}) {
+    const meta = requireMeta(slug);
+    const from = versionId === undefined || versionId === null || versionId === 'head' ? meta.head : String(versionId);
+    if (from !== meta.head) {
+      throw new HttpError(409, 'version_conflict', `Version "${from}" is not the current head "${meta.head}"`);
+    }
+    if (typeof toVersionId !== 'string' || !toVersionId.trim()) {
+      throw new HttpError(400, 'invalid_rollback', 'A rollback needs toVersionId — the version to make current again');
+    }
+    const target = resolveVersion(meta, toVersionId.trim());
+    if (target.id === meta.head) {
+      throw new HttpError(422, 'cannot_rollback', `Version "${target.id}" is already the current head`);
+    }
+    if (typeof reason !== 'string' || !reason.trim()) {
+      throw new HttpError(400, 'invalid_reason', 'A rollback needs a reason — the next run reads it');
+    }
+    const why = reason.trim();
+    if (why.length > MAX_REASON) {
+      throw new HttpError(422, 'invalid_reason', `The reason is too long (${MAX_REASON} characters max)`);
+    }
+    const rejected = resolveVersion(meta, meta.head);
+    const events = readEvents(slug).events;
+    const lastAt = Date.parse(events[events.length - 1]?.at ?? '') || 0;
+    const at = new Date(Math.max(Date.now(), lastAt + 1)).toISOString();
+    const markdown = readVersionMarkdown(slug, target.id);
+    meta.head = target.id;
+    meta.title = renderMarkdown(markdown, { omitTitle: true }).title ?? meta.title;
+    meta.updatedAt = at;
+    meta.readyAt = null;
+    writeJson(metaPath(slug), meta);
+    fs.writeFileSync(mirrorPath(meta.sourceFile), markdown);
+    const event = {
+      id: `e${events.length + 1}`,
+      type: 'rollback',
+      at,
+      from: rejected.id,
+      fromNote: rejected.note ?? null,
+      to: target.id,
+      reason: why,
+      by: 'reviewer',
+    };
+    writeJson(eventsPath(slug), { events: [...events, event] });
+    return { event, doc: getDoc(slug) };
+  }
+
+  /** The last few rollbacks (newest first) — the record the next agent run reads. */
+  function getRejections(slug, limit = REJECTION_LIMIT) {
+    requireMeta(slug);
+    const events = readEvents(slug).events.filter((e) => e.type === 'rollback');
+    return {
+      rejections: events
+        .slice(-limit)
+        .reverse()
+        .map((e) => ({
+          id: e.id,
+          at: e.at,
+          rejectedVersionId: e.from,
+          rejectedNote: e.fromNote ?? null,
+          restoredVersionId: e.to,
+          reason: e.reason,
+        })),
+    };
+  }
+
+  /**
    * Append a new version on top of the current head. Only the store (and, from
    * the version-workflow step on, the API) calls this — there is no read route
    * that mutates anything.
@@ -560,7 +687,11 @@ export function createStore({ docsDir, dataDir }) {
     deleteAnnotation,
     getReady,
     getEvents,
+    markReady,
     registerVersion,
+    registerAgentVersion,
+    rollback,
+    getRejections,
     deleteText,
     updateText,
     warnings,

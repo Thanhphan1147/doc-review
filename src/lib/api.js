@@ -66,4 +66,8 @@ export const api = {
   deleteText: (slug, body) => sendJson('POST', `/api/docs/${seg(slug)}/deletions`, body),
   // Replaces the selected text in the head version and registers the next version.
   updateText: (slug, body) => sendJson('POST', `/api/docs/${seg(slug)}/updates`, body),
+  // Hand-off: mark the head ready for an agent, read the rollback record, roll back with a reason.
+  markReady: (slug, body) => sendJson('POST', `/api/docs/${seg(slug)}/ready`, body),
+  events: (slug) => getJson(`/api/docs/${seg(slug)}/events`),
+  rollback: (slug, body) => sendJson('POST', `/api/docs/${seg(slug)}/rollbacks`, body),
 };
