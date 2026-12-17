@@ -1,7 +1,7 @@
 # doc-review
 
-A mobile-first review surface for markdown documents. You read a document and
-annotate it; an agent outside this app reads those notes through a small HTTP
+A mobile-first review surface for markdown documents. You read a document, annotate passages,
+update them in place, or delete them outright; an agent outside this app reads those notes through a small HTTP
 API and registers a new version; you keep or roll back that version with a
 reason the next run can read.
 
@@ -14,16 +14,18 @@ The UI is a **Svelte 5** single-page app (runes, no SvelteKit) built with
 `src/app.css`; the server is Express 5 + markdown-it, no other runtime
 dependencies.
 
-## What exists today (steps 1–2)
+## What exists today (steps 1–3)
 
 - **Reader.** Document list with section and word counts and a latest-version
   column; a reading view with a contents rail on wide screens and a Contents
   sheet on narrow ones; a version strip and History sheet; earlier versions
   open read-only with a notice back to the current one.
-- **Annotate mode** (below): an explicit **Annotate / Done** toggle in the reader (its version strip / Annotate / History row sticks to the top of the sheet while you scroll), swipe-to-select
-  while scrolling is off, whole-section notes from a heading, a bottom-sheet composer, saved
+- **Modes** (below): explicit **Annotate**, **Update** and **Delete** toggles in the reader (the version
+  strip / mode buttons / History row sticks to the top of the sheet while you scroll), swipe-to-select
+  while scrolling is off, whole-section selections from a heading in annotate/delete, a bottom-sheet
+  composer for notes, an editor sheet for replacements or a confirmation sheet for deletions, saved
   highlights in two colours, tap a highlight to edit or delete, a copy button on every section.
-- **Build version.** The app's version and short commit (`v0.2.3 · <short commit>`) sit at the bottom of
+- **Build version.** The app's version and short commit (`v0.4.3 · <short commit>`) sit at the bottom of
   the screen — pinned to the bottom of the sidebar on wide screens, at the end of the page on
   phones and tablets — so a deployed demo can be told apart at a glance. Vite bakes it in from
   `package.json` and `git rev-parse --short HEAD` (or the `VITE_COMMIT_SHA` / `COMMIT_SHA` build
@@ -33,8 +35,9 @@ dependencies.
   (`versions/v1.md`, `v2.md`, …). The head version is mirrored back to
   `DOCS_DIR/<slug>.md`, so the agent's world stays plain markdown files.
   `registerVersion()` appends a snapshot, moves the head, clears the ready flag
-  and rejects a stale base with `409`; there is still no HTTP write route for
-  versions.
+  and rejects a stale base with `409`; today the HTTP routes that register a
+  version are `POST /api/docs/:slug/updates` and `POST /api/docs/:slug/deletions`
+  (reviewer edits, below).
 - **Sections.** Every document is split by its heading tree. A section runs
   from its heading to the next heading of the same or higher level, so
   `## Methods` includes its `###` children. The leading H1 is the title
@@ -43,26 +46,28 @@ dependencies.
   shifting line numbers. Every top-level block in the rendered HTML carries
   `data-line` and `data-section`; the title in the page header carries the same
   attributes for the title section.
-- **API** (below): read routes plus writing annotations; `GET
-  /api/docs/:slug/ready` with an `ETag` so a polling agent can stop on `304`.
+- **API** (below): read routes plus writing annotations, updating and deleting text (which
+  registers a new version); `GET /api/docs/:slug/ready` with an `ETag` so a polling agent can stop on `304`.
 
-Not in this step: the Ready button and its write route, `POST` routes for
-versions and rollback, rejection events, the diff view — that is step 3.
+Not in this step: the Ready button and its write route, `POST` routes for agent versions and
+rollback, rejection events, the diff view — that is the hand-off step.
 
-## Annotate mode
+## Annotate, update and delete modes
 
-- **The Annotate button.** The head version's reader carries an **Annotate** toggle next to
-  History. Off, the page is a plain reading view: swipes scroll, and tapping a highlighted passage
-  or a section heading still reopens its note. On, the button turns to **Done** (ink fill), a bar
-  under the header says what the mode does, and the reader takes the finger: swipes select text at
-  once and the page stops scrolling (`.reader.annotating { touch-action: none }` plus
-  `preventDefault` on every touch move). **Done** returns to reading and scrolling; a reload always
-  starts in read mode; earlier versions never offer the button.
-- **The row anchors while you read.** The version strip / Annotate / History row (`.doc-meta`) is
+- **The mode buttons.** The head version's reader carries **Annotate**, **Update** and **Delete**
+  toggles next to History. Each is a toggle: tapping it turns that mode on (ink fill,
+  `aria-pressed`), tapping it again — or the **Done** button in the bar under the header — returns
+  to reading; tapping another button switches modes directly. Off, the page is a plain reading
+  view: swipes scroll, and tapping a highlighted passage or a section heading still reopens its
+  note. A mode turns the reader into a selector: swipes select text at once and the page stops
+  scrolling (`.reader.annotating { touch-action: none }` plus `preventDefault` on every touch
+  move). A reload always starts in read mode; earlier versions never offer the buttons. History
+  keeps its word on wide screens and folds to a clock icon on phones so the row still fits.
+- **The row anchors while you read.** The version strip / mode buttons / History row (`.doc-meta`) is
   `position: sticky` at the top of the sheet: once the title scrolls away it pins there, edge to
-  edge, and takes a hairline (`is-stuck`) while content passes beneath it. So annotate mode, History
+  edge, and takes a hairline (`is-stuck`) while content passes beneath it. So the modes, History
   and the version links are one tap away at any scroll position on every viewport.
-- **Swipe to select.** In annotate mode, press and drag selects text. While the finger is down the
+- **Swipe to select.** In any mode, press and drag selects text. While the finger is down the
   highlight is a live preview of exactly what it covers — it follows every move, including into
   margins and line gaps — and on lift the selection snaps to word boundaries at both ends;
   holding still without dragging picks the word under the finger; dragging near the top or bottom
@@ -73,11 +78,26 @@ versions and rollback, rejection events, the diff view — that is step 3.
   up/down cover line gaps; a one-move flick still commits; and if the browser's caret-from-point
   API is missing or will not resolve into `user-select: none` text, a geometry fallback (the block
   under the point → its line boxes → a binary search for the nearest character) finds the caret
-  instead. Anything that still throws inside a gesture is reported as an "Annotate failed: …" toast
+  instead. Anything that still throws inside a gesture is reported as a "Selection failed: …" toast
   rather than doing nothing.
-- **Press and hold on a heading** selects the whole section — the heading and everything under it
-  — and paints it amber; a drag that begins in a heading selects inside that heading only and
-  stops at the end of the heading line.
+- **A heading is a section.** In Annotate and Delete modes a heading always means its whole
+  section — the heading and everything under it: touching, swiping or holding on a heading selects
+  the section (live preview included), and in Annotate mode it becomes a section note (amber). In
+  Delete mode any selection that touches a heading pulls in its whole section, and the server does
+  the same for any API selection that overlaps a heading block — so deleting a section heading
+  always deletes the heading plus everything under it, sub-headings included. In Update mode a
+  heading is not expanded: touching it selects the heading's own text so it can be renamed. The
+  delete confirm sheet says so: its title is **Delete this section?**, the reference reads
+  `Section · path`, and the note line says the heading and everything under it (sub-sections
+  included) will be deleted.
+- **Update mode touches one section at a time.** A swipe in Update mode is clamped to the section
+  it started in. On a heading it stops at the end of the heading line (the heading's own text, no
+  expansion to the section content — that would swallow nested sub-sections when a parent heading
+  is selected). In a section's content it stops at the edge of that section's own content: before
+  the next heading, sub-headings included, so it never flows into another section or a child
+  section. A selection therefore covers either the heading or one section's own text — never
+  both, and never two headings. The live preview is clamped as the finger crosses the edge, and
+  the sheet's quote / prefill reflect exactly the clamped span.
 - **Lifting the finger** opens the note sheet: the quoted passage (or
   `Section · path` for a section note) and a textarea, focused so the keyboard
   opens; the sheet lifts above the keyboard on iOS via `visualViewport` and
@@ -86,12 +106,42 @@ versions and rollback, rejection events, the diff view — that is step 3.
   The mode stays on after saving so several passages can be marked in a row.
   Clicks in the sheet's first 350 ms are ignored, so the closing click of the
   gesturing touch cannot dismiss the sheet or press a button by accident.
+- **Delete mode.** The same gestures select, but the live preview is tinted red and lifting the
+  finger opens a confirmation sheet instead of the composer: the quoted passage (or
+  `Section · path`) with a red swatch, a line saying what will go and which version keeps its
+  notes, focus on **Cancel**, and a red **Delete**. Delete-mode selections keep the punctuation
+  the finger covered (a sentence-ending `.` is part of the selection, not trimmed off), and a
+  partial edit that leaves only punctuation behind drops the block instead of leaving a stray
+  `.` in the document. Confirming calls `POST /api/docs/:slug/deletions` with the head
+  version and the selection's offsets; the server removes that text from the markdown, registers
+  the next version and returns it; the reader swaps the new head in place (same scroll position),
+  ends delete mode, and toasts `Deleted — vN is current`. The version strip and History gain the
+  new version (its note starts `Deleted: “…”`), and the old version keeps its text and its notes.
+  Refusals from the server — a selection on the title, a selection that starts or ends inside
+  formatted text, a stale version — appear in the sheet and leave the head untouched.
+- **Update mode.** The same swipe gestures select the text to replace (live preview in the accent
+  tint), clamped to one heading line or one section's own content (see *Update mode touches one
+  section at a time* above), and lifting opens the update sheet instead of the
+  composer: title **Update this text?**, the quoted selection with an accent swatch, a
+  **Replacement** textarea pre-filled with the selected content (the visible text — inline
+  formatting does not show up as synthetic line breaks), focus in the textarea, **Cancel** and
+  **Save update** (disabled when empty — use Delete mode to remove a passage). Confirming calls
+  `POST /api/docs/:slug/updates` with the head version, the selection's offsets and the edited
+  text; the server replaces the selected source span with the text (inside one block it keeps the
+  block's own syntax — `## `, list/quote markers, fences, surrounding `**`/backticks — and
+  refuses edits that start or end inside formatted text and reach beyond it; across blocks it
+  replaces the whole span), registers the next version with the note `Updated: “old” → “new”` and
+  returns it. The reader swaps the new head in place (same scroll position), leaves the mode and
+  toasts `Updated — vN is current`; the old version keeps its text and its notes, and History
+  gains the new version. Refusals (title, formatted edge, unchanged text, stale version) show
+  their message in the sheet and leave the head untouched.
 - **Marks.** Saved notes and the live swipe preview are both painted as a layer
   of tinted boxes over the text (`.mark-layer`, rebuilt from
   `Range.getClientRects()` and placed relative to the reader, so they scroll
   with it): range notes in the accent tint (`--mark-text`), section notes in
   amber (`--mark-heading`), the live preview a shade stronger and rebuilt on
-  every move — so the highlight follows the finger, in every browser. The
+  every move — so the highlight follows the finger, in every browser — and the
+  live delete preview in the negative tint (`live-del` / `live-del-sec`). The
   article DOM is never wrapped or mutated, and the layer repaints on resize,
   rotation and late font loads. (The CSS Custom Highlight API was the first
   approach, but WebKit does not paint `::highlight()` over `user-select: none`
@@ -154,6 +204,13 @@ COMMIT_SHA=$(git rev-parse --short HEAD) docker compose up -d --build     # http
 `COMMIT_SHA` build arg is what the footer's build id shows (it defaults to
 `dev` when omitted, since `.git` is not part of the build context).
 
+Caching is set so a redeploy is picked up on the next load: `index.html` (root
+and every client-side route) is served `Cache-Control: no-cache` because it
+names the hashed bundle, files under `/assets/` are
+`public, max-age=31536000, immutable`, other static files (the fonts) keep one
+hour, and a request for a missing `/assets/*` file returns `404` instead of the
+HTML page — so a stale page fails loudly rather than rendering blank.
+
 ## API
 
 | Method | Path | Returns |
@@ -170,6 +227,8 @@ COMMIT_SHA=$(git rev-parse --short HEAD) docker compose up -d --build     # http
 | PATCH | `/api/docs/:slug/annotations/:id` | `{annotation}`. Body `{comment}` |
 | DELETE | `/api/docs/:slug/annotations/:id` | `{id}` |
 | GET | `/api/docs/:slug/events` | `{events: []}` — rollback events land in the version-workflow step |
+| POST | `/api/docs/:slug/deletions` | `201 {version, doc, deletion}` + `Location` — removes the selected text from the head version and registers the next version. Body `{versionId, start, end}` |
+| POST | `/api/docs/:slug/updates` | `201 {version, doc, update}` + `Location` — replaces the selected text in the head version with `text` and registers the next version. Body `{versionId, start, end, text}` |
 | GET | `/api/docs/:slug/ready` | `{ready, readyAt, headVersionId, annotationCount}` — `Cache-Control: no-store` + `ETag`; send `If-None-Match` for a `304` |
 
 An annotation is
@@ -188,21 +247,57 @@ version_not_head`), and edited or deleted only while its version is still head
 end` and a section note needs a `sectionId` that exists in that version (`400
 invalid_annotation`); unknown ids are `404 annotation_not_found`.
 
+**Deletions.** `POST /api/docs/:slug/deletions` takes the same offsets as an
+annotation — `start`/`end` in the head version's rendered-text space — plus the
+`versionId` the reader was showing (a stale id is `409 version_conflict`; bad
+offsets are `400 invalid_deletion`). `server/deletion.js` re-renders the
+markdown with the same pipeline the page uses, rebuilds the same offset space
+from the rendered text nodes (title first, `"\n"` between text nodes), cuts the
+selection back into markdown source through a character alignment between each
+touched block's source and its rendered text, and returns the new markdown.
+Blocks the selection covers entirely lose their source lines; a selection that
+touches a heading block is expanded to that heading's whole section (heading,
+body and sub-sections) before editing; partial selections edit inside the
+block: whole formatting wrappers (`**…**`, `` `…` ``, `[text](url)`) around a
+fully selected run come along, list/quote markers left empty lose their line,
+a partial edit that leaves only punctuation/markers drops the block, and one
+space goes with a word deleted between two spaces. Refusals are `422
+cannot_delete` with a message: a selection on the
+title, a selection that starts or ends inside formatted text while reaching
+beyond it, a selection that cannot be located, or one that would empty the
+document. On success the new version's note is `Deleted: “<quote>”` (80 chars
+max), the response is `{version, doc, deletion: {fromVersionId, toVersionId,
+start, end, quote}}`, and notes written on the previous version stay with it
+(and lock, as with any older version).
+
+**Updates.** `POST /api/docs/:slug/updates` takes the same offsets as a deletion plus `text`, the
+replacement markdown typed in the sheet. The same head check (`409 version_conflict`) and offset
+validation (`400 invalid_update`) apply; `text` must be a string (`400 invalid_update`), non-empty
+and at most 20 000 characters, and the edit must actually change the document (`422
+cannot_update`). `server/update.js` maps the selected rendered-text span back to the block's source
+through the same character alignment and formatting-wrapper rules as deletion, replaces that source
+span with the new markdown (outside the selection the block's prefix/suffix — heading marker, list
+marker, fence lines — stays), applies the same seam tidy-up, and refuses a selection on the title, a
+selection that starts or ends inside formatted text while reaching beyond it, an empty replacement,
+and one that leaves the document unchanged. On success the new version's note is `Updated: “<old>”
+→ “<new>”` (48 chars each), the response is `{version, doc, update: {fromVersionId, toVersionId,
+start, end, quote, text}}`, and notes on the old version stay with it and lock.
+
 Errors are JSON: `{"error": {"code": "version_not_found", "message": "…"}}`.
 
 ## Layout
 
 ```
-server/        config.js · markdown.js (render + sections) · store.js (versions, mirrors, annotations) · api.js · index.js
+server/        config.js · markdown.js (render + sections) · deletion.js (offset → markdown edit) · update.js (offset → replacement) · store.js (versions, mirrors, annotations) · api.js · index.js
 src/           main.js · App.svelte · app.css (plain CSS, design tokens)
   lib/         api.js · router.js · format.js · icons.js · state.svelte.js · toast.svelte.js · version.js
                annotate.js (gesture engine) · textmap.js (text offsets ↔ DOM ranges) · snap.js
-               DocList.svelte · Reader.svelte · Composer.svelte · Sidebar.svelte · Topbar.svelte · HistoryList.svelte
+               DocList.svelte · Reader.svelte · Composer.svelte · UpdateSheet.svelte · DeleteConfirm.svelte · Sidebar.svelte · Topbar.svelte · HistoryList.svelte
                TocList.svelte · StateBlock.svelte · SkeletonList.svelte · SkeletonReader.svelte · BrandMark.svelte
 public/fonts/  IBM Plex Sans + IBM Plex Mono (self-hosted, copied to dist/ by Vite)
 index.html · vite.config.js
 docs/          three sample markdown files
-test/          markdown.test.js · store.test.js · api.test.js · snap.test.js (node --test)
+test/          markdown.test.js · store.test.js · api.test.js · snap.test.js · delete.test.js · deletion.api.test.js · update.test.js · update.api.test.js (node --test)
 Dockerfile (multi-stage: Vite build → runtime image) · docker-compose.yml · .github/workflows/ci.yml
 ```
 
@@ -213,12 +308,25 @@ npm test           # API tests use a temp stand-in for dist/, so no build is nee
 npm run build      # the client build; CI runs this before the tests
 ```
 
-54 tests on the Node test runner: section extraction (nesting, setext, fences,
+115 tests on the Node test runner: section extraction (nesting, setext, fences,
 front matter, duplicates, sources), the version store (import, register,
 conflicts, mirrors, re-init warnings, recent versions, annotations and their
 head-version lock), the HTTP API (shapes, 404/409/400 codes, ETag/304, SPA
-fallback, annotation CRUD) and the word-snapping helpers (`snap.js`: collapsed
-caret, gap, backwards drags, heading bounds, context windows).
+fallback, annotation CRUD), the word-snapping helpers (`snap.js`: collapsed
+caret, gap, backwards drags, heading bounds, context windows), and deletions
+(`delete.test.js`: offset space parity, plain/whole-paragraph edits, bold, code,
+links, list items, sections, multi-block seams, fences, blockquotes, refusals —
+plus `deletion.api.test.js`: 201/409/400/422/404 paths, mirror and version
+history, notes locked after a delete), and updates (`update.test.js`: plain,
+whole-paragraph, bold, code, link, list, ATX/setext heading rename, fence,
+blockquote, multi-line and multi-block replacements, refusals — plus
+`update.api.test.js`: 201/409/400/422/404 paths, update versions and stale ids,
+mirror rewritten, old version kept, notes locked after an update), static
+serving (`static.test.js`: `index.html` revalidates on every load, hashed
+`/assets/*` files are immutable, missing bundles 404 instead of answering HTML),
+and update clamping (`content-range.test.js`: a section's own content runs up to
+its first child heading, a parent with only sub-headings has no content range,
+a parent's own intro is clamped before its children, no range covers a heading).
 
 ## Demo data
 
@@ -239,7 +347,11 @@ App style dealt by the `taste` skill: **framed-sheet** (light) — tinted frame
 with a white sheet, IBM Plex Sans, IBM Plex Mono for IDs and code only, accent
 `#1b6c80` reserved for the current version, links and range marks; amber
 `#a86f0c` is the section-note colour (and the highlight line in the brand
-glyph). The build id in the sidebar foot / page foot is mono (its two lines
+glyph); the negative `#c4242a` is used only for deletion (the delete preview
+tints, the confirmation sheet's swatch and its filled Delete button); Update mode
+reuses the accent tint, the composer's field styles and its primary Save button.
+On phones the three mode buttons drop to their own full-width row under versions
+and History so the row still fits a 360 px screen. The build id in the sidebar foot / page foot is mono (its two lines
 carry `taste-skill-ignore`). Lint: 0 FAIL, 9 WARN (8 × mono, the dealt face for
 ids/code; 1 × shadow, on the dialog). Inspector: reader 0 FAIL / 0 WARN;
 document list 0 FAIL / 1 WARN — `hero-void` (the white sheet is the library's

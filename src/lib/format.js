@@ -13,9 +13,9 @@ export function fmtDateTime(iso) {
 }
 
 export function flattenSections(tree, out = []) {
-  for (const s of tree) {
+  for (const s of tree ?? []) {
     out.push(s);
-    flattenSections(s.children, out);
+    flattenSections(s.children ?? [], out);
   }
   return out;
 }

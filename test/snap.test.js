@@ -57,6 +57,13 @@ test('punctuation-only selections fall back to a word near the focus', () => {
   assert.deepEqual(snapWord(text, 2), { start: 0, end: 3 }); // inside "one"
 });
 
+test('keeping edge punctuation (delete mode) keeps the sentence period the selection covers', () => {
+  const text = 'Alpha beta. Next.';
+  assert.deepEqual(snapRange(text, 0, 11), { start: 0, end: 10 }); // annotate drops "."
+  assert.deepEqual(snapRange(text, 0, 11, 0, text.length, { keepPunctuation: true }), { start: 0, end: 11 });
+  assert.deepEqual(snapRange(text, 2, 11, 0, text.length, { keepPunctuation: true }), { start: 0, end: 11 });
+});
+
 test('buildAnnotationDraft quotes the selected text and keeps 32 chars of context', () => {
   const text = `${'x'.repeat(40)}selected text${'y'.repeat(40)}`;
   const d = buildAnnotationDraft(text, { kind: 'range', start: 40, end: 53 });

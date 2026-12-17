@@ -23,8 +23,11 @@ const MOVE_PROBES = (() => {
  * The annotate gesture, in one class:
  *   quick swipe            → scroll (we never touch the event)
  *   hold, then drag        → word-snapped range selection
- *   hold on a heading      → the whole section (amber); dragging after the hold
- *                            selects inside the heading and stops at its end
+ *   a heading              → its whole section in annotate and delete (hold or
+ *                            swipe); update edits the heading's own text only
+ *   update mode            → a swipe is clamped to the section it started in:
+ *                            the heading line, or that section's own content
+ *                            (it stops at the next heading — one section a time)
  *   lift                   → onCommit(draft) with the offsets and quote
  *
  * Touch drives it through touch events (the move listener is non-passive so the
@@ -41,6 +44,7 @@ export class Annotator {
     this.onLive = onLive;
     this.onError = onError;
     this.mode = false; // annotate mode: a drag selects at once and the reader does not scroll under the finger
+    this.action = 'annotate'; // 'annotate' | 'update' | 'delete' — see setMode
     this.sectionsById = new Map(flattenSections(content.sections).map((s) => [s.id, s]));
 
     this.state = 'idle'; // idle | pending | selecting
@@ -54,6 +58,7 @@ export class Annotator {
     this.raf = 0;
     this.heading = null;
     this.sectionMode = false;
+    this.clamp = null; // update mode: the content span the drag is confined to
     this.lastGestureEnd = -1e9;
     this.attached = false;
 
@@ -109,11 +114,17 @@ export class Annotator {
   }
 
   /**
-   * Switch the annotate mode on or off. Off, the reader scrolls and taps only
-   * open existing notes. On, swipes select immediately and scrolling waits.
+   * Switch a mode on or off. Off, the reader scrolls and taps only open
+   * existing notes. On, swipes select immediately and scrolling waits.
+   * `action` ('annotate' | 'update' | 'delete') changes how a selection
+   * behaves: annotate and delete take a heading as its whole section; update
+   * edits the heading's own text and clamps a content swipe to one section's
+   * own content (it never crosses a heading), so one update touches one
+   * section. Update and delete keep edge punctuation.
    */
-  setMode(on) {
+  setMode(on, action = 'annotate') {
     this.mode = Boolean(on);
+    this.action = action === 'delete' ? 'delete' : action === 'update' ? 'update' : 'annotate';
     if (!this.mode && (this.state === 'selecting' || this.state === 'pending')) this._abort();
   }
 
@@ -254,11 +265,17 @@ export class Annotator {
     this.focus = caret.offset;
     const heading = this._headingAt(caret.node);
     if (heading) {
-      this.sectionMode = true;
+      // Update mode edits the heading's own text (rename), never the section.
+      this.sectionMode = this.action !== 'update';
       this.heading = heading;
+      this.clamp = null;
     } else {
       this.heading = null;
       this.sectionMode = false;
+      // Update mode never leaves the section the drag started in: a card in
+      // the content is clamped to that section's own content, so the swipe
+      // stops at the next heading (a sub-section included).
+      this.clamp = this.action === 'update' ? this.map.contentAt(caret.offset) : null;
     }
     this._updateLive();
     this._startAutoScroll();
@@ -313,23 +330,66 @@ export class Annotator {
   _applyCaret(offset) {
     if (this.state !== 'selecting') return;
     if (this.heading) {
-      // A drag that began on a heading selects inside the heading and stops at its end.
+      if (this.action !== 'update') {
+        // A heading is always its whole section (annotate and delete), drag or not.
+        this.sectionMode = true;
+        this._updateLive();
+        return;
+      }
+      // Update mode edits the heading's own text: keep the drag inside the heading line.
       this.sectionMode = false;
       const { start, end } = this.heading;
       this.focus = Math.min(Math.max(offset, start), end);
       this.anchor = Math.min(Math.max(this.anchor, start), end);
+    } else if (this.clamp) {
+      // Update mode stays inside the section's own content.
+      this.focus = Math.min(Math.max(offset, this.clamp.start), this.clamp.end);
     } else {
       this.focus = offset;
     }
     this._updateLive();
   }
 
+  /** In delete mode, any heading a selection touches pulls in its whole section. */
+  _expandToSections(sel) {
+    const headings = this.map.headings || [];
+    let { start, end } = sel;
+    let hit = null;
+    let changed = true;
+    while (changed) {
+      changed = false;
+      for (const h of headings) {
+        if (h.end <= start || h.start >= end) continue;
+        if (!hit) hit = h;
+        if (h.sectionStart < start) {
+          start = h.sectionStart;
+          changed = true;
+        }
+        if (h.sectionEnd > end) {
+          end = h.sectionEnd;
+          changed = true;
+        }
+      }
+    }
+    return hit ? { start, end, section: hit } : sel;
+  }
+
   _selection() {
     const text = this.map.text;
     const heading = this.heading;
-    if (this.sectionMode && heading) return { start: heading.sectionStart, end: heading.sectionEnd };
+    if (heading && (this.sectionMode || this.action !== 'update')) {
+      return { start: heading.sectionStart, end: heading.sectionEnd, section: heading };
+    }
     if (heading) return snapRange(text, this.anchor, this.focus, heading.start, heading.end);
-    return snapRange(text, this.anchor, this.focus, 0, text.length);
+    if (this.clamp) {
+      // An update swipe stops at the edge of the section's content it began in.
+      return snapRange(text, this.anchor, this.focus, this.clamp.start, this.clamp.end, { keepPunctuation: true });
+    }
+    let sel = snapRange(text, this.anchor, this.focus, 0, text.length, {
+      keepPunctuation: this.action === 'delete' || this.action === 'update',
+    });
+    if (this.action === 'delete') sel = this._expandToSections(sel);
+    return sel;
   }
 
   /** What the finger is covering right now: the raw span, so the preview tracks every move. */
@@ -380,20 +440,26 @@ export class Annotator {
     this.focus = 0;
     this.heading = null;
     this.sectionMode = false;
+    this.clamp = null;
     if (!sel || sel.end <= sel.start) {
       this.clearLive();
       return;
     }
-    const draft =
-      sectionMode && heading
-        ? buildAnnotationDraft(this.map.text, {
-            kind: 'section',
-            sectionId: heading.sectionId,
-            sectionTitle: heading.title,
-            start: sel.start,
-            end: sel.end,
-          })
-        : buildAnnotationDraft(this.map.text, { kind: 'range', start: sel.start, end: sel.end });
+    const section = sel.section || (sectionMode && heading ? heading : null);
+    const draft = section
+      ? buildAnnotationDraft(this.map.text, {
+          kind: 'section',
+          sectionId: section.sectionId,
+          sectionTitle: section.title,
+          start: sel.start,
+          end: sel.end,
+        })
+      : buildAnnotationDraft(this.map.text, { kind: 'range', start: sel.start, end: sel.end });
+    // Update mode edits the visible selection, not the offset space's synthetic
+    // "\\n" separators between text nodes.
+    if (this.action === 'update' && draft.kind === 'range') {
+      draft.quote = this.map.editText(sel.start, sel.end);
+    }
     this.onCommit(draft);
   }
 
@@ -406,6 +472,7 @@ export class Annotator {
     this.focus = 0;
     this.heading = null;
     this.sectionMode = false;
+    this.clamp = null;
     this.clearLive();
   }
 

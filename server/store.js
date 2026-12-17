@@ -1,6 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { renderMarkdown, flattenSections, findSection, sectionSource, slugify } from './markdown.js';
+import { applyDeletion, DeletionError } from './deletion.js';
+import { applyUpdate, UpdateError, MAX_UPDATE_TEXT } from './update.js';
 
 export class HttpError extends Error {
   constructor(status, code, message) {
@@ -459,6 +461,90 @@ export function createStore({ docsDir, dataDir }) {
     return { version, doc: getDoc(slug) };
   }
 
+  /**
+   * Remove the text selected at [start, end) from the head version and register
+   * the result as the next version. The selection is in the reader's rendered
+   * text offsets; applyDeletion maps it back onto the markdown source.
+   */
+  function deleteText(slug, { versionId, start, end } = {}) {
+    const meta = requireMeta(slug);
+    const target = versionId === undefined || versionId === null || versionId === 'head' ? meta.head : String(versionId);
+    if (target !== meta.head) {
+      throw new HttpError(409, 'version_conflict', `Version "${target}" is not the current head "${meta.head}"`);
+    }
+    if (!Number.isInteger(start) || !Number.isInteger(end) || start < 0 || end <= start) {
+      throw new HttpError(400, 'invalid_deletion', 'A deletion needs integer start and end offsets, with 0 <= start < end');
+    }
+    const markdown = readVersionMarkdown(slug, meta.head);
+    let result;
+    try {
+      result = applyDeletion(markdown, { start, end });
+    } catch (err) {
+      if (err instanceof DeletionError) throw new HttpError(422, 'cannot_delete', err.message);
+      throw err;
+    }
+    const quote = result.quote;
+    const short = quote.length > 80 ? `${quote.slice(0, 79)}…` : quote;
+    const { version, doc } = registerVersion(slug, { baseId: meta.head, markdown: result.markdown, note: `Deleted: “${short}”` });
+    return {
+      version,
+      doc,
+      deletion: { fromVersionId: version.baseId, toVersionId: version.id, start, end, quote },
+    };
+  }
+
+  /**
+   * Replace the text selected at [start, end) in the head version with `text`
+   * and register the result as the next version.
+   */
+  function updateText(slug, { versionId, start, end, text } = {}) {
+    const meta = requireMeta(slug);
+    const target = versionId === undefined || versionId === null || versionId === 'head' ? meta.head : String(versionId);
+    if (target !== meta.head) {
+      throw new HttpError(409, 'version_conflict', `Version "${target}" is not the current head "${meta.head}"`);
+    }
+    if (!Number.isInteger(start) || !Number.isInteger(end) || start < 0 || end <= start) {
+      throw new HttpError(400, 'invalid_update', 'An update needs integer start and end offsets, with 0 <= start < end');
+    }
+    if (typeof text !== 'string') {
+      throw new HttpError(400, 'invalid_update', 'An update needs a text replacement');
+    }
+    if (text.trim().length === 0) {
+      throw new HttpError(422, 'cannot_update', 'The replacement text is empty — use Delete mode to remove a passage.');
+    }
+    if (text.length > MAX_UPDATE_TEXT) {
+      throw new HttpError(422, 'cannot_update', `The replacement text is too long (${MAX_UPDATE_TEXT} characters max).`);
+    }
+    const markdown = readVersionMarkdown(slug, meta.head);
+    let result;
+    try {
+      result = applyUpdate(markdown, { start, end, text });
+    } catch (err) {
+      if (err instanceof UpdateError) throw new HttpError(422, 'cannot_update', err.message);
+      throw err;
+    }
+    const short = (s, n) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
+    const oldShort = short(result.quote, 48);
+    const newShort = short(result.text.replace(/\s+/g, ' ').trim(), 48);
+    const { version, doc } = registerVersion(slug, {
+      baseId: meta.head,
+      markdown: result.markdown,
+      note: `Updated: “${oldShort}” → “${newShort}”`,
+    });
+    return {
+      version,
+      doc,
+      update: {
+        fromVersionId: version.baseId,
+        toVersionId: version.id,
+        start,
+        end,
+        quote: result.quote,
+        text: result.text,
+      },
+    };
+  }
+
   return {
     init,
     listDocs,
@@ -475,6 +561,8 @@ export function createStore({ docsDir, dataDir }) {
     getReady,
     getEvents,
     registerVersion,
+    deleteText,
+    updateText,
     warnings,
   };
 }

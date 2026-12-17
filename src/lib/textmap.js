@@ -1,5 +1,25 @@
 import { flattenSections } from './format.js';
 
+/**
+ * Each section's own content span: the blocks below its heading and before its
+ * first child heading (or the end of the section when it has no children).
+ * Update mode clamps a swipe to one of these, so an update touches one heading
+ * or one section's own text — never a sub-section.
+ */
+export function sectionContentRanges(sections, blocks) {
+  const ranges = [];
+  for (const section of flattenSections(sections)) {
+    const limit = section.children?.length
+      ? Math.min(...section.children.map((c) => c.startLine))
+      : section.endLine;
+    const own = blocks.filter((b) => b.start != null && b.startLine > section.startLine && b.startLine < limit);
+    if (own.length) {
+      ranges.push({ sectionId: section.id, start: own[0].start, end: own[own.length - 1].end });
+    }
+  }
+  return ranges;
+}
+
 function firstTextIn(node) {
   if (node.nodeType === 3) return node;
   for (let c = node.firstChild; c; c = c.nextSibling) {
@@ -119,7 +139,63 @@ export function createTextMap({ titleEl = null, articleEl, content }) {
     if (first) boundsById.set(section.id, { start: first.start, end: last.end });
   }
 
+  // Every heading block with the section it opens. Delete mode expands a
+  // selection that touches a heading to the whole section.
+  const headings = [];
+  for (const section of flattenSections(content.sections)) {
+    if (section.isTitle) continue;
+    const own = blocks.find((b) => b.start != null && b.startLine === section.startLine);
+    const span = boundsById.get(section.id);
+    if (!own || !span) continue;
+    headings.push({
+      sectionId: section.id,
+      title: section.title,
+      path: section.path,
+      start: own.start,
+      end: own.end,
+      sectionStart: span.start,
+      sectionEnd: span.end,
+    });
+  }
+
+  // Each section's own content: the blocks below its heading and before its
+  // first child heading (or the end of the section when it has no children).
+  // Update mode clamps a swipe to one of these, so an update touches one
+  // heading or one section's own text — never a sub-section.
+  const contentRanges = sectionContentRanges(content.sections, blocks);
+
   const BLOCK_SELECTOR = 'p, li, h1, h2, h3, h4, h5, h6, td, th, blockquote, pre, dt, dd, figcaption';
+
+  // Editable text for a selection (Update mode prefill): the selected text
+  // without the synthetic "\\n" separators the offset space puts between text
+  // nodes, so inline formatting does not show up as line breaks in the editor.
+  // Separate blocks are joined with a blank line (list items with one newline).
+  const editText = (start, end) => {
+    const s0 = Math.min(Math.max(start, 0), total);
+    const e0 = Math.min(Math.max(end, 0), total);
+    if (e0 <= s0) return '';
+    const blockOf = (node) => (node.parentElement ? node.parentElement.closest(BLOCK_SELECTOR) : null);
+    let out = '';
+    let prevBlock = null;
+    let started = false;
+    for (const seg of segments) {
+      if (seg.end <= s0) continue;
+      if (seg.start >= e0) break;
+      const a = Math.max(s0, seg.start) - seg.start;
+      const b = Math.min(e0, seg.end) - seg.start;
+      if (b <= a) continue;
+      const blk = blockOf(seg.node);
+      if (started && blk !== prevBlock) {
+        const sameList =
+          prevBlock && blk && prevBlock.tagName === 'LI' && blk.tagName === 'LI' && prevBlock.parentElement === blk.parentElement;
+        out += sameList ? '\n' : '\n\n';
+      }
+      out += seg.node.nodeValue.slice(a, b);
+      prevBlock = blk;
+      started = true;
+    }
+    return out;
+  };
 
   const segmentIndexAt = (offset) => {
     let lo = 0;
@@ -161,7 +237,15 @@ export function createTextMap({ titleEl = null, articleEl, content }) {
     segments,
     boundsById,
     boundsOf,
+    headings,
+    editText,
     sectionBounds: (id) => boundsById.get(id) ?? null,
+
+    /** The section's own content span that contains `offset`, if any (update mode clamp). */
+    contentAt(offset) {
+      for (const r of contentRanges) if (offset >= r.start && offset <= r.end) return r;
+      return null;
+    },
 
     /**
      * Rectangles for a span of the offset space, taken text node by text node.

@@ -49,8 +49,10 @@ export function snapWord(text, offset, min = 0, max = text.length) {
  * Snap a raw anchor/focus pair to word boundaries inside text[min..max):
  * a collapsed caret picks the word under it, an expanded selection pulls in
  * partial words at both ends and drops leading/trailing non-word characters.
+ * With `keepPunctuation` only whitespace is trimmed at the edges, so a
+ * sentence-ending "." the finger covered stays in the selection (deletion).
  */
-export function snapRange(text, anchor, focus, min = 0, max = text.length) {
+export function snapRange(text, anchor, focus, min = 0, max = text.length, { keepPunctuation = false } = {}) {
   const clamp = (v) => Math.min(Math.max(v, min), max);
   const a = clamp(Math.min(anchor, focus));
   const b = clamp(Math.max(anchor, focus));
@@ -67,8 +69,13 @@ export function snapRange(text, anchor, focus, min = 0, max = text.length) {
   if (b > min && b < max && isWordChar(text[b - 1]) && isWordChar(text[b])) {
     while (e < max && isWordChar(text[e])) e++;
   }
-  while (s < e && !isWordChar(text[s])) s++;
-  while (e > s && !isWordChar(text[e - 1])) e--;
+  if (keepPunctuation) {
+    while (s < e && /\s/.test(text[s])) s++;
+    while (e > s && /\s/.test(text[e - 1])) e--;
+  } else {
+    while (s < e && !isWordChar(text[s])) s++;
+    while (e > s && !isWordChar(text[e - 1])) e--;
+  }
   if (e <= s) return snapWord(text, b, min, max);
   return { start: s, end: e };
 }
