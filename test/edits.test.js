@@ -187,7 +187,7 @@ test('commitEdits refuses a stale base, blank or identical markdown, bad notes a
   assert.throws(() => store.commitEdits(slug, { baseId: 'v1', markdown: '   \n' }), rejected(400, 'invalid_markdown'));
   assert.throws(() => store.commitEdits(slug, { baseId: 'v1', markdown: md }), rejected(422, 'cannot_commit'));
   assert.throws(() => store.commitEdits(slug, { baseId: 'v1', markdown: `${md}x`, note: 5 }), rejected(400, 'invalid_note'));
-  assert.throws(() => store.commitEdits(slug, { baseId: 'v1', markdown: 'x'.repeat(256_001) }), rejected(422, 'cannot_commit'));
+  assert.throws(() => store.commitEdits(slug, { baseId: 'v1', markdown: 'x'.repeat(512_001) }), rejected(422, 'cannot_commit'));
   assert.throws(() => store.commitEdits('nope', { baseId: 'v1', markdown: `${md}x` }), rejected(404, 'doc_not_found'));
   assert.equal(store.getDoc(slug).versions.length, 1);
   assert.equal(store.getContent(slug).markdown, md);
@@ -203,4 +203,89 @@ test('commitEdits refuses a stale base, blank or identical markdown, bad notes a
   const res2 = store.commitEdits(slug, { baseId: 'v2', markdown: up.markdown });
   assert.equal(res2.version.id, 'v3');
   assert.equal(res2.version.note, null);
+});
+
+test('previewEdit kind markdown renders the whole new source as a staged draft', () => {
+  const { store, slug } = storeFor();
+  const md0 = store.getContent(slug).markdown;
+  const next = `# Quarter notes, revised
+
+Intro line one, rewritten.
+
+## Added section
+
+Some new text.
+
+| Key | Value |
+| --- | --- |
+| a | 1 |
+`;
+  const pv = store.previewEdit(slug, { markdown: next, kind: 'markdown' });
+  assert.equal(pv.kind, 'markdown');
+  assert.equal(pv.markdown, next);
+  assert.equal(pv.title, 'Quarter notes, revised');
+  assert.equal(pv.quote, null);
+  assert.equal(pv.text, null);
+  assert.equal(pv.note, 'Edited the markdown source');
+  assert.match(pv.html, /Added section/);
+  assert.match(pv.html, /<table/);
+  assert.ok(flattenSections(pv.sections).some((s) => s.title === 'Added section'));
+  assert.ok(pv.lineCount >= 5);
+
+  // nothing written
+  assert.deepEqual(store.getDoc(slug).versions.map((v) => v.id), ['v1']);
+  assert.equal(store.getContent(slug).markdown, md0);
+
+  // refusals
+  assert.throws(() => store.previewEdit(slug, { markdown: '   ', kind: 'markdown' }), rejected(422, 'cannot_update'));
+  assert.throws(() => store.previewEdit(slug, { kind: 'markdown' }), rejected(400, 'invalid_edit'));
+  assert.throws(() => store.previewEdit(slug, { markdown: 42, kind: 'markdown' }), rejected(400, 'invalid_edit'));
+  assert.throws(() => store.previewEdit(slug, { markdown: 'x'.repeat(512_001), kind: 'markdown' }), rejected(422, 'cannot_edit'));
+});
+
+test('a raw markdown commit can restructure the document, up to the upload limit', () => {
+  const { store, docsDir, slug } = storeFor();
+  const note = store.createAnnotation(slug, { versionId: 'v1', kind: 'range', start: 0, end: 5, quote: 'Quart', comment: 'keep me' });
+  const md0 = store.getContent(slug).markdown;
+  const next = `# Quarter notes, revised
+
+Intro line one, rewritten.
+
+## Added section
+
+Some new text.
+
+| Key | Value |
+| --- | --- |
+| a | 1 |
+`;
+  const res = store.commitEdits(slug, { baseId: 'v1', markdown: next, note: 'Edited the markdown source' });
+  assert.equal(res.version.id, 'v2');
+  assert.equal(res.version.baseId, 'v1');
+  assert.equal(res.version.note, 'Edited the markdown source');
+
+  const listed = store.listDocs().find((d) => d.slug === slug);
+  const head = store.getContent(slug);
+  assert.equal(listed.title, 'Quarter notes, revised');
+  assert.equal(listed.headVersionId, 'v2');
+  assert.equal(listed.sectionCount, 1);
+  assert.equal(listed.words, head.words);
+  assert.equal(head.title, 'Quarter notes, revised');
+  assert.ok(flattenSections(head.sections).some((s) => s.title === 'Added section'));
+  assert.match(head.html, /<table/);
+  // the mirror carries the new source; the old snapshot and its note are untouched
+  assert.equal(fs.readFileSync(path.join(docsDir, 'quarter-notes.md'), 'utf8'), next);
+  assert.equal(store.getContent(slug, 'v1').markdown, md0);
+  const notes = store.getAnnotations(slug).annotations;
+  assert.equal(notes.length, 1);
+  assert.equal(notes[0].id, note.id);
+  assert.equal(notes[0].versionId, 'v1');
+
+  // The commit limit matches uploads (512 000 characters), not the agent limit.
+  const big = `# Big\n\n${'word '.repeat(102_000)}`;
+  assert.ok(big.length > 256_000 && big.length <= 512_000);
+  const okBig = store.commitEdits(slug, { baseId: 'v2', markdown: big, note: 'big' });
+  assert.equal(okBig.version.id, 'v3');
+  assert.ok(store.getContent(slug).words > 100_000);
+  assert.throws(() => store.commitEdits(slug, { baseId: 'v3', markdown: 'x'.repeat(512_001) }), rejected(422, 'cannot_commit'));
 });

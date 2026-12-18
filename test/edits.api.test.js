@@ -196,3 +196,44 @@ test('POST /commits refuses an identical copy, bad bodies and unknown documents'
     await s.close();
   }
 });
+
+test('POST /edit-preview kind markdown renders a replacement source without storing it', async () => {
+  const s = await makeServer({ 'quarter-notes.md': DOC });
+  try {
+    const next = `# Quarter notes, revised
+
+New intro.
+
+## Fresh section
+
+| A | B |
+| --- | --- |
+| 1 | 2 |
+`;
+    const pv = await send(s, 'POST', '/api/docs/quarter-notes/edit-preview', { markdown: next, kind: 'markdown' });
+    assert.equal(pv.res.status, 200);
+    assert.equal(pv.json.kind, 'markdown');
+    assert.equal(pv.json.markdown, next);
+    assert.equal(pv.json.note, 'Edited the markdown source');
+    assert.match(pv.json.html, /<table/);
+    assert.ok(pv.json.sections.length >= 1);
+    const doc = await send(s, 'GET', '/api/docs/quarter-notes');
+    assert.deepEqual(doc.json.versions.map((v) => v.id), ['v1']);
+
+    const empty = await send(s, 'POST', '/api/docs/quarter-notes/edit-preview', { markdown: '   ', kind: 'markdown' });
+    assert.equal(empty.res.status, 422);
+    assert.equal(empty.json.error.code, 'cannot_update');
+
+    // The rendered draft commits as one version with the raw note.
+    const res = await send(s, 'POST', '/api/docs/quarter-notes/commits', { baseId: 'v1', markdown: next, note: pv.json.note });
+    assert.equal(res.res.status, 201);
+    assert.equal(res.json.version.id, 'v2');
+    assert.equal(res.json.version.note, 'Edited the markdown source');
+    const content = await send(s, 'GET', '/api/docs/quarter-notes/content');
+    assert.equal(content.json.title, 'Quarter notes, revised');
+    assert.equal(content.json.markdown, next);
+    assert.match(content.json.html, /<table/);
+  } finally {
+    await s.close();
+  }
+});

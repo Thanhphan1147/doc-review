@@ -14,7 +14,7 @@ The UI is a **Svelte 5** single-page app (runes, no SvelteKit) built with
 `src/app.css`; the server is Express 5 + markdown-it, no other runtime
 dependencies.
 
-## What exists today (steps 1–8)
+## What exists today (steps 1–9)
 
 - **Reader.** Document list with section and word counts and a latest-version
   column; a reading view with a contents rail on wide screens and a Contents
@@ -25,11 +25,16 @@ dependencies.
   while scrolling is off, whole-section selections from a heading in annotate/delete, a bottom-sheet
   composer for notes, an editor sheet for replacements or a confirmation sheet for deletions, saved
   highlights in two colours, tap a highlight to edit or delete, a copy button on every section.
-- **Edit mode** (below): Update and Delete stage edits on a local draft (`POST /api/docs/:slug/edit-preview`,
-  nothing stored) — as many as you like. The edit bar stays pinned under the header row while you
-  scroll; **Apply** is the only thing that saves the session as one new version
-  (`POST /api/docs/:slug/commits`), and leaving edit mode with a draft asks first before dropping it.
-- **Build version.** The app's version and short commit (`v0.9.0 · <short commit>`) sit at the bottom of
+- **Edit mode** (below): Update, Delete and **Markdown** stage edits on a local draft
+  (`POST /api/docs/:slug/edit-preview`, nothing stored) — as many as you like. The edit bar stays
+  pinned under the header row while you scroll; **Apply** is the only thing that saves the session
+  as one new version (`POST /api/docs/:slug/commits`), and leaving edit mode with a draft asks
+  first before dropping it.
+- **Markdown mode** (below): a fourth mode edits the plain markdown source in a monospace
+  textarea (prefilled with the current draft) — the same draft and the same **Apply**, so a raw
+  rewrite and swipe edits can be squashed into one version; the commit limit matches uploads
+  (512 000 characters).
+- **Build version.** The app's version and short commit (`v0.10.0 · <short commit>`) sit at the bottom of
   the screen — pinned to the bottom of the sidebar on wide screens, at the end of the page on
   phones and tablets — so a deployed demo can be told apart at a glance. Vite bakes it in from
   `package.json` and `git rev-parse --short HEAD` (or the `VITE_COMMIT_SHA` / `COMMIT_SHA` build
@@ -199,9 +204,10 @@ curl -s localhost:3080/api/docs/release-0-4-draft/rejections
 ## Edit mode: stage edits, apply once
 
 - **One session, many edits.** **Update** and **Delete** both open the same edit session
-  (the mode bar reads **Edit mode**). Entering either and switching between them keeps
-  what is staged, so a reviewer can delete and replace as many passages as they like
-  without a version being created per edit. The reader shows the staged draft — its
+  (the mode bar reads **Edit mode**), and **Markdown** mode joins that same draft (see
+  *Markdown mode* below). Entering either and switching between them keeps what is
+  staged, so a reviewer can delete and replace as many passages as they like without a
+  version being created per edit. The reader shows the staged draft — its
   rendered HTML, sections and table of contents all follow the draft — and the head on
   the server does not move until the session is applied.
 - **The edit bar stays on screen.** The mode bar (the mode's hint, the pending count and
@@ -221,6 +227,8 @@ curl -s localhost:3080/api/docs/release-0-4-draft/rejections
   count — *N change(s) pending — Apply saves them as one new version* — and offers
   **Discard** (drops the draft, stays in edit mode, toast) and **Apply**. With nothing
   staged, **Apply** just leaves edit mode. Annotate mode keeps its own **Done** button.
+  Markdown mode shows the same controls (its hint reads **Markdown mode — edit the source
+  directly**, and a typed change counts as pending).
 - **Apply is the only writer.** `POST /api/docs/:slug/commits` receives
   `{baseId, markdown, note}`; the server checks `baseId` is still the head
   (`409 version_conflict`), refuses markdown identical to the head (`422 cannot_commit`),
@@ -233,13 +241,14 @@ curl -s localhost:3080/api/docs/release-0-4-draft/rejections
   if the retention limit trimmed any). Nothing else creates a version from edit mode:
   leaving edit mode never saves.
 - **Leaving edit mode asks first.** Clicking **Annotate**, toggling the active
-  Update/Delete tool off, or any other exit from edit mode while a draft is staged opens
-  a **Leave edit mode?** confirmation sheet: *“Your draft will be dropped: N staged
+  Update/Delete/Markdown tool off, or any other exit from edit mode while a draft is
+  staged opens a **Leave edit mode?** confirmation sheet: *“Your draft will be dropped: N staged
   change(s) has/have not been saved.”* Focus starts on **Cancel** (stay in edit mode
   with the draft untouched); **Drop draft** closes the sheet, discards the draft (toast
   `Draft dropped — N change(s) discarded`) and switches to the mode that was asked for —
   no version is written. Switching between Update and Delete is not leaving edit mode
-  and never asks.
+  and never asks; Markdown → Update/Delete keeps the typed source by staging it into the
+  draft (`kind: 'markdown'` preview), so nothing typed is lost.
 - **Notes and marks while drafting.** Saved notes stay on the stored head version; while
   a draft differs from it their highlight boxes and tap-to-reopen are hidden, because
   their offsets no longer match the text. The draft lives only in the tab — a
@@ -248,6 +257,44 @@ curl -s localhost:3080/api/docs/release-0-4-draft/rejections
 - **The one-shot endpoints stay.** `POST /api/docs/:slug/deletions` and
   `POST /api/docs/:slug/updates` still apply an edit and register the next version
   immediately for API clients; the reader no longer calls them.
+
+## Markdown mode: edit the source
+
+- **A fourth mode.** The version/mode row has **Annotate · Update · Delete · Markdown**
+  (the row tightens its controls under 440 px so all four and History fit at 360 px with
+  no sideways scroll; its measured height still positions the sticky mode bar).
+- **The editor.** Markdown mode replaces the rendered prose and contents rail with a
+  full-width monospace textarea (`.md-textarea`) pre-filled with the current draft's
+  markdown — the head when nothing is staged, or the staged draft when there is one — and
+  a small `N lines · N characters` counter. Spelling, autocorrect and autocapitalisation
+  are off; the textarea grows with its content (window resize re-measures), so the page
+  scrolls normally and the sticky bar stays on screen. Gestures, note marks and tap-to-open
+  are off while the editor is open.
+- **Typing is a staged change.** As soon as the textarea differs from the source it
+  opened with, the bar reads *1 change pending — Apply saves them as one new version* with
+  **Discard** and **Apply**. **Discard** resets the textarea to the head markdown and
+  stays in Markdown mode. **Apply** sends the textarea source through
+  `POST /api/docs/:slug/commits` with `{baseId: head (or the draft's base), markdown, note}`:
+  the note is `Edited the markdown source` alone, or `Edited (N): …; Edited the markdown
+  source` when swipe edits were staged too — one version for everything. The reader swaps
+  the new head in place, returns to read mode and toasts `Applied N changes as vN`; the
+  title, sections, contents rail, summary and list row all follow the new source (editing
+  the H1 renames the document).
+- **Refusals.** Empty markdown is refused by the commit endpoint (`400 invalid_markdown`,
+  toast *A commit needs markdown content*) and the text stays in the editor; markdown
+  identical to the head is refused with `422 cannot_commit`; anything over 512 000
+  characters (`MAX_DOC_MARKDOWN`, the upload limit — commits no longer use the agent's
+  256 000 cap) is `422 cannot_commit`. Apply with nothing pending just leaves Markdown
+  mode.
+- **Switching tools keeps the source.** Markdown → Update or Delete with unsaved text
+  stages it into the draft first (`POST /api/docs/:slug/edit-preview` with
+  `kind: 'markdown'` renders the source and returns the preview plus the same
+  `Edited the markdown source` note) and lands in the chosen tool with one pending
+  change; switching back to Markdown shows the staged text again. Previewing `kind:
+  'markdown'` writes nothing — no snapshot, no version — just like the other previews.
+- **Leaving.** Any exit from Markdown mode with a draft (a typed change or earlier swipe
+  edits) goes through the same **Leave edit mode?** sheet — Cancel returns to the editor
+  with the text kept, Drop draft discards it without writing a version.
 
 ## Annotate, update and delete modes
 
@@ -462,8 +509,8 @@ deleted).
 | GET | `/api/docs/:slug/events` | `{events: [{id, type: "rollback", at, from, fromNote, to, reason, by}]}` — rollback events, oldest first |
 | POST | `/api/docs/:slug/deletions` | `201 {version, doc, pruned, notesRemoved, deletion}` + `Location` — one-shot API edit: removes the selected text from the head version and registers the next version immediately. Body `{versionId, start, end}` |
 | POST | `/api/docs/:slug/updates` | `201 {version, doc, pruned, notesRemoved, update}` + `Location` — one-shot API edit: replaces the selected text in the head version with `text` and registers the next version immediately. Body `{versionId, start, end, text}` |
-| POST | `/api/docs/:slug/edit-preview` | `{slug, kind, markdown, html, title, titleSection, sections, words, lineCount, quote, text, note}` — edit mode: applies one delete or update to the posted draft `markdown` in memory (body `{markdown, kind: "delete"|"update", start, end, text?}`) and returns the new markdown, its render and the history note; nothing is stored and no version is made. `400 invalid_edit` / `invalid_update`, `422 cannot_delete` / `cannot_update` / `cannot_edit`, `404 doc_not_found` |
-| POST | `/api/docs/:slug/commits` | `201 {version, doc, pruned, notesRemoved}` + `Location` — edit mode: registers the staged draft as one version on top of the head. Body `{baseId, markdown, note?}`; `400 invalid_version` / `invalid_markdown` / `invalid_note`, `409 version_conflict`, `422 cannot_commit`, `404 doc_not_found` |
+| POST | `/api/docs/:slug/edit-preview` | `{slug, kind, markdown, html, title, titleSection, sections, words, lineCount, quote, text, note}` — edit mode: applies one delete or update to the posted draft `markdown` in memory (body `{markdown, kind: "delete"|"update", start, end, text?}`) and returns the new markdown, its render and the history note; `kind: "markdown"` (body `{markdown}`) renders a whole replacement source and returns it with the note `Edited the markdown source`. Nothing is stored and no version is made. `400 invalid_edit` / `invalid_update`, `422 cannot_delete` / `cannot_update` / `cannot_edit`, `404 doc_not_found` |
+| POST | `/api/docs/:slug/commits` | `201 {version, doc, pruned, notesRemoved}` + `Location` — edit mode: registers the staged draft (or a raw Markdown-mode source) as one version on top of the head. Body `{baseId, markdown, note?}`; markdown up to 512 000 characters (the upload limit); `400 invalid_version` / `invalid_markdown` / `invalid_note`, `409 version_conflict`, `422 cannot_commit`, `404 doc_not_found` |
 | GET | `/api/docs/:slug/ready` | `{ready, readyAt, headVersionId, annotationCount}` — `Cache-Control: no-store` + `ETag`; send `If-None-Match` for a `304` |
 | POST | `/api/docs/:slug/ready` | `{ready, readyAt, headVersionId, annotationCount}` — marks the head ready for review. Body `{versionId?}` (default head); stale version `409 version_conflict`; idempotent |
 | POST | `/api/docs/:slug/versions` | `201 {version, doc, pruned, notesRemoved}` + `Location` — an agent-registered version. Body `{baseId, markdown, note?}`; `400 invalid_version` / `invalid_markdown` / `invalid_note`, `409 version_conflict`, `422 cannot_register` |
@@ -554,7 +601,7 @@ npm test           # API tests use a temp stand-in for dist/, so no build is nee
 npm run build      # the client build; CI runs this before the tests
 ```
 
-163 tests on the Node test runner: section extraction (nesting, setext, fences,
+166 tests on the Node test runner: section extraction (nesting, setext, fences,
 front matter, duplicates, sources), the version store (import, register,
 conflicts, mirrors, re-init warnings, recent versions, annotations and their
 head-version lock), the HTTP API (shapes, 404/409/400 codes, ETag/304, SPA
@@ -602,9 +649,12 @@ previews stack deletes and updates without writing a snapshot, a version or
 clearing the ready flag; preview refusals mirror the real edits; `commitEdits`
 turns the stacked draft into one version with the combined `Edited (N): …`
 note, clears ready and still honours retention; a stale base, blank/identical
-markdown, bad note and unknown doc are refused — plus `edits.api.test.js`:
-`POST /edit-preview` shape and validation, `POST /commits` 201 + Location,
-stale base 409 with nothing changed, identical copy 422, unknown doc 404).
+markdown, bad note and unknown doc are refused; a `kind: 'markdown'` preview renders
+a replacement source without writing; a raw commit can restructure the document (new
+title, section, table) up to the 512 000-character upload limit — plus
+`edits.api.test.js`: `POST /edit-preview` shape and validation (including
+`kind: 'markdown'`), `POST /commits` 201 + Location, stale base 409 with nothing
+changed, identical copy 422, unknown doc 404).
 
 ## Demo data
 

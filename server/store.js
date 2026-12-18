@@ -936,6 +936,34 @@ export function createStore({ docsDir, dataDir }) {
    */
   function previewEdit(slug, { markdown, kind, start, end, text } = {}) {
     requireMeta(slug);
+    // Raw markdown mode: `markdown` is the whole new source and replaces the
+    // draft as-is — rendered back so the reader can show it as a staged draft.
+    if (kind === 'markdown') {
+      if (typeof markdown !== 'string') {
+        throw new HttpError(400, 'invalid_edit', 'A markdown preview needs the markdown text');
+      }
+      if (!markdown.trim()) {
+        throw new HttpError(422, 'cannot_update', 'The markdown is empty — a document needs content.');
+      }
+      if (markdown.length > MAX_DOC_MARKDOWN) {
+        throw new HttpError(422, 'cannot_edit', `The markdown is too long (${MAX_DOC_MARKDOWN} characters max)`);
+      }
+      const parsed = renderMarkdown(markdown, { omitTitle: true });
+      return {
+        slug,
+        kind: 'markdown',
+        markdown,
+        html: parsed.html,
+        title: parsed.title ?? null,
+        titleSection: parsed.titleSection,
+        sections: parsed.sections,
+        words: parsed.words,
+        lineCount: parsed.lineCount,
+        quote: null,
+        text: null,
+        note: 'Edited the markdown source',
+      };
+    }
     if (typeof markdown !== 'string' || !markdown.trim()) {
       throw new HttpError(400, 'invalid_edit', 'An edit preview needs the markdown it applies to');
     }
@@ -943,7 +971,7 @@ export function createStore({ docsDir, dataDir }) {
       throw new HttpError(422, 'cannot_edit', `The markdown is too long (${MAX_DOC_MARKDOWN} characters max)`);
     }
     if (kind !== 'delete' && kind !== 'update') {
-      throw new HttpError(400, 'invalid_edit', 'kind must be "delete" or "update"');
+      throw new HttpError(400, 'invalid_edit', 'kind must be "delete", "update" or "markdown"');
     }
     if (!Number.isInteger(start) || !Number.isInteger(end) || start < 0 || end <= start) {
       throw new HttpError(400, 'invalid_edit', 'An edit needs integer start and end offsets, with 0 <= start < end');
@@ -1012,8 +1040,8 @@ export function createStore({ docsDir, dataDir }) {
     if (typeof markdown !== 'string' || !markdown.trim()) {
       throw new HttpError(400, 'invalid_markdown', 'A commit needs markdown content');
     }
-    if (markdown.length > MAX_AGENT_MARKDOWN) {
-      throw new HttpError(422, 'cannot_commit', `The markdown is too long (${MAX_AGENT_MARKDOWN} characters max)`);
+    if (markdown.length > MAX_DOC_MARKDOWN) {
+      throw new HttpError(422, 'cannot_commit', `The markdown is too long (${MAX_DOC_MARKDOWN} characters max)`);
     }
     let cleanNote = null;
     if (note !== undefined && note !== null) {

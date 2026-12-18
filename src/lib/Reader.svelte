@@ -1,5 +1,5 @@
 <script>
-  import { untrack } from 'svelte';
+  import { untrack, tick } from 'svelte';
   import { api, ApiError } from './api.js';
   import { app } from './state.svelte.js';
   import { docUrl, flattenSections, fmtDateTime, scrollToSection } from './format.js';
@@ -45,6 +45,10 @@
   let committing = $state(false);
   let leaveDraft = $state(null); // { target, count } — asked before leaving edit mode drops a draft
   let metaH = $state(0); // height of the sticky version/mode row; the mode bar sticks right under it
+  // Markdown mode edits the source in a textarea; its text joins the same draft.
+  let mdText = $state('');
+  let mdBase = ''; // the markdown the editor started from (the staged draft or the head)
+  let mdEl = $state(null);
 
   const slug = $derived(encodeURIComponent(content.slug));
   // What the reader shows: the staged edit draft while there is one, else the head content.
@@ -61,7 +65,11 @@
       : content,
   );
   const pendingCount = $derived(draft ? draft.notes.length : 0);
-  const isEditing = $derived(mode === 'update' || mode === 'delete');
+  const mdDirty = $derived(mode === 'markdown' && mdText !== mdBase);
+  const changeCount = $derived(pendingCount + (mdDirty ? 1 : 0));
+  const isEditing = $derived(mode === 'update' || mode === 'delete' || mode === 'markdown');
+  const mdLines = $derived(mdText ? mdText.split('\n').length : 0);
+  const gesturesOn = $derived(mode === 'annotate' || mode === 'update' || mode === 'delete');
   const ts = $derived(view.titleSection);
   const allSections = $derived(flattenSections(view.sections));
   const tocItems = $derived(allSections.filter((s) => !s.isTitle));
@@ -111,11 +119,16 @@
     };
   });
 
-  // A mode (annotate, update or delete) owns the finger: swipes select at once
-  // and the reader stops scrolling under it.
+  // A gesture mode (annotate, update or delete) owns the finger: swipes select at
+  // once and the reader stops scrolling under it. Markdown mode scrolls normally.
   $effect(() => {
-    const on = mode !== 'read';
-    engine?.setMode(on, mode);
+    // Read the reactive inputs before the null check: `engine?.setMode(gesturesOn, mode)`
+    // would short-circuit while the engine is absent (Markdown mode) and drop the
+    // effect's dependencies for good, so mode changes would stop reaching a rebuilt engine.
+    const on = gesturesOn;
+    const current = mode;
+    if (!engine) return;
+    engine.setMode(on, current);
   });
 
   // A new head arriving from outside (a commit landing, a rollback) clears any
@@ -124,6 +137,8 @@
     void content.versionId;
     draft = null;
     leaveDraft = null;
+    mdText = '';
+    mdBase = '';
     liveInfo = null;
     engine?.clearLive();
     mode = 'read';
@@ -164,7 +179,7 @@
     const m = map;
     void layoutTick;
     void mode; // the header changes height with the mode, so the text moves
-    if (!root || !m) {
+    if (!root || !m || mode === 'markdown') {
       markBoxes = [];
       return;
     }
@@ -212,13 +227,31 @@
 
   // A staged edit session lives only in this tab: warn before it is thrown away.
   $effect(() => {
-    if (!draft) return;
+    if (!draft && !mdDirty) return;
     const warn = (e) => {
       e.preventDefault();
       e.returnValue = '';
     };
     window.addEventListener('beforeunload', warn);
     return () => window.removeEventListener('beforeunload', warn);
+  });
+
+  // The markdown textarea grows with its content so the page scrolls naturally
+  // and the sticky bar stays on screen while typing.
+  function growMd() {
+    const el = mdEl;
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = `${Math.max(320, el.scrollHeight + 2)}px`;
+  }
+
+  $effect(() => {
+    if (mode !== 'markdown') return;
+    void mdText;
+    const on = () => growMd();
+    window.addEventListener('resize', on);
+    tick().then(growMd);
+    return () => window.removeEventListener('resize', on);
   });
 
   /* ---------- copy buttons ---------- */
@@ -426,12 +459,19 @@
     return 'Something went wrong while committing your changes.';
   }
 
-  // Edit mode → read: every staged delete and update lands as one version. Only
-  // Apply calls this — leaving edit mode another way drops the draft after asking.
+  // Edit mode → read: every staged delete/update (and a Markdown mode edit) lands
+  // as one version. Only Apply calls this — leaving edit mode another way drops
+  // the draft after asking.
   async function applyEdits() {
     if (committing) return false;
-    if (!draft || !draft.notes.length) {
+    const rawChanged = mode === 'markdown' && mdDirty;
+    const base = draft ?? content;
+    const notes = [...(draft?.notes ?? []), ...(rawChanged ? ['Edited the markdown source'] : [])];
+    const markdown = rawChanged ? mdText : base.markdown;
+    if (!notes.length) {
       draft = null;
+      mdText = '';
+      mdBase = '';
       engine?.clearLive();
       liveInfo = null;
       mode = 'read';
@@ -439,18 +479,22 @@
     }
     committing = true;
     try {
-      const n = draft.notes.length;
-      const note = n === 1 ? draft.notes[0] : `Edited (${n}): ${draft.notes.join('; ')}`;
-      const res = await api.commitEdits(content.slug, { baseId: draft.baseVersionId, markdown: draft.markdown, note });
+      const n = notes.length;
+      const note = n === 1 ? notes[0] : `Edited (${n}): ${notes.join('; ')}`;
+      const res = await api.commitEdits(content.slug, {
+        baseId: draft?.baseVersionId ?? content.versionId,
+        markdown,
+        note,
+      });
       const id = res.version.id;
       const pruned = res.pruned?.length ?? 0;
       draft = null;
+      mdText = '';
+      mdBase = '';
       engine?.clearLive();
       liveInfo = null;
       mode = 'read';
-      toast(
-        `Applied ${n} change${n === 1 ? '' : 's'} as ${id}${pruned ? ` — ${pruned} old version${pruned === 1 ? '' : 's'} pruned` : ''}`,
-      );
+      toast(`Applied ${n} change${n === 1 ? '' : 's'} as ${id}${pruned ? ` — ${pruned} old version${pruned === 1 ? '' : 's'} pruned` : ''}`);
       await swapHeadInPlace();
       return true;
     } catch (err) {
@@ -461,29 +505,70 @@
     }
   }
 
-  // Discard drops the draft and stays in edit mode (nothing to leave for).
+  // Discard drops the draft (and any typed markdown) and stays in edit mode.
   function discardPending() {
-    if (!draft || committing) return;
-    const n = draft.notes.length;
+    if (committing || (!draft && !mdDirty)) return;
+    const n = changeCount;
     draft = null;
+    if (mode === 'markdown') {
+      mdBase = content.markdown;
+      mdText = content.markdown;
+    }
     engine?.clearLive();
     liveInfo = null;
     toast(`Discarded ${n} change${n === 1 ? '' : 's'}`);
   }
 
-  function setMode(next) {
+  function enterMarkdown() {
+    const base = draft?.markdown ?? content.markdown;
+    mdBase = base;
+    mdText = base;
+  }
+
+  async function setMode(next) {
     const target = mode === next ? 'read' : next;
     if (target === mode) return;
-    const leavingEdit = isEditing && target !== 'update' && target !== 'delete';
-    if (leavingEdit && pendingCount > 0) {
+    if (target === 'markdown') {
+      enterMarkdown();
+      engine?.clearLive();
+      liveInfo = null;
+      mode = 'markdown';
+      return;
+    }
+    // Markdown → an edit tool keeps what was typed: one preview renders the
+    // source into the staged draft, then the tool takes over.
+    if (mode === 'markdown' && (target === 'update' || target === 'delete') && mdDirty) {
+      if (committing) return;
+      committing = true;
+      try {
+        const res = await api.editPreview(content.slug, { markdown: mdText, kind: 'markdown' });
+        applyPreview(res);
+        mdText = '';
+        mdBase = '';
+        engine?.clearLive();
+        liveInfo = null;
+        mode = target;
+      } catch (err) {
+        toast(describeUpdateError(err));
+      } finally {
+        committing = false;
+      }
+      return;
+    }
+    const leavingEdit = isEditing && (target === 'read' || target === 'annotate');
+    if (leavingEdit && changeCount > 0) {
       // Leaving edit mode would drop the draft: ask first. Nothing is committed
       // by leaving — only Apply saves a version.
       engine?.clearLive();
       liveInfo = null;
-      leaveDraft = { target, count: pendingCount };
+      leaveDraft = { target, count: changeCount };
       return;
     }
     if (target === 'read' || target === 'annotate') draft = null;
+    if (mode === 'markdown') {
+      mdText = '';
+      mdBase = '';
+    }
     engine?.clearLive();
     liveInfo = null;
     mode = target;
@@ -499,6 +584,8 @@
     const { target, count } = leaveDraft;
     leaveDraft = null;
     draft = null;
+    mdText = '';
+    mdBase = '';
     engine?.clearLive();
     liveInfo = null;
     mode = target;
@@ -656,7 +743,7 @@
   }
 </script>
 
-<div class="page reader" class:annotating={mode !== 'read'} bind:this={rootEl}>
+<div class="page reader" class:annotating={gesturesOn} bind:this={rootEl}>
   <div class="mark-layer" aria-hidden="true">
     {#each markBoxes as b, i (i)}
       <span
@@ -719,6 +806,13 @@
           aria-pressed={mode === 'delete'}
           onclick={() => setMode('delete')}
         >Delete</button>
+        <button
+          type="button"
+          class="mode-btn"
+          class:is-on={mode === 'markdown'}
+          aria-pressed={mode === 'markdown'}
+          onclick={() => setMode('markdown')}
+        >Markdown</button>
       </div>
     {/if}
     <button
@@ -739,23 +833,30 @@
         <span>
           {#if mode === 'annotate'}
             <strong>Annotate mode</strong> — swipe over text to select it; a heading selects its whole section. Scrolling is off.
+          {:else if mode === 'markdown'}
+            <strong>Markdown mode</strong> — edit the source directly.
+            {#if changeCount}
+              {changeCount} change{changeCount === 1 ? '' : 's'} pending — Apply saves them as one new version.
+            {:else}
+              Nothing is saved until Apply.
+            {/if}
           {:else if mode === 'update'}
             <strong>Edit mode</strong> — swipe over text to replace it; a heading selects its own line, inside one section.
-            {#if pendingCount}
-              {pendingCount} change{pendingCount === 1 ? '' : 's'} pending — Apply saves them as one new version.
+            {#if changeCount}
+              {changeCount} change{changeCount === 1 ? '' : 's'} pending — Apply saves them as one new version.
             {:else}
               Each change stages here as a draft; nothing is saved until Apply. Scrolling is off.
             {/if}
           {:else}
             <strong>Edit mode</strong> — swipe over text to remove it; a heading selects its whole section.
-            {#if pendingCount}
-              {pendingCount} change{pendingCount === 1 ? '' : 's'} pending — Apply saves them as one new version.
+            {#if changeCount}
+              {changeCount} change{changeCount === 1 ? '' : 's'} pending — Apply saves them as one new version.
             {:else}
               Each change stages here as a draft; nothing is saved until Apply. Scrolling is off.
             {/if}
           {/if}
         </span>
-        {#if isEditing && pendingCount > 0}
+        {#if isEditing && changeCount > 0}
           <span class="mode-actions">
             <button type="button" class="mode-done" onclick={discardPending} disabled={committing}>Discard</button>
             <button type="button" class="mode-done mode-commit" onclick={applyEdits} disabled={committing}>
@@ -769,7 +870,7 @@
         {/if}
       </div>
     {:else}
-      <p class="gesture-hint">Tap <strong>Annotate</strong> to add a note, or <strong>Update</strong> / <strong>Delete</strong> to edit the text. Edits stack up as a draft in edit mode — press <strong>Apply</strong> to save them as one new version; a heading takes its whole section in Annotate and Delete, while Update edits just the heading, within one section.</p>
+      <p class="gesture-hint">Tap <strong>Annotate</strong> to add a note, <strong>Update</strong> / <strong>Delete</strong> to edit the text, or <strong>Markdown</strong> to edit the source directly. Edits stack up as a draft in edit mode — press <strong>Apply</strong> to save them as one new version; a heading takes its whole section in Annotate and Delete, while Update edits just the heading, within one section.</p>
     {/if}
   {/if}
 
@@ -795,16 +896,36 @@
     </p>
   {/if}
 
-  <div class="reader-grid">
-    <article class="prose" id="doc-content" aria-label={view.title} bind:this={proseEl}>{@html view.html}</article>
-    <nav class="toc" aria-label="Contents">
-      <p class="toc-title">Contents</p>
-      {#if tocItems.length}
-        <TocList items={tocItems} onpick={scrollToSection} />
-      {:else}
-        <p class="state-text">No sections.</p>
-      {/if}
-    </nav>
+  <div class="reader-grid" class:is-markdown={mode === 'markdown'}>
+    {#if mode === 'markdown'}
+      <section class="md-editor" aria-label="Markdown source">
+        <div class="md-editor-head">
+          <label class="field-label" for="md-source">Markdown source</label>
+          <span class="md-count">{mdLines} line{mdLines === 1 ? '' : 's'} · {mdText.length} characters</span>
+        </div>
+        <textarea
+          id="md-source"
+          class="md-textarea"
+          bind:this={mdEl}
+          bind:value={mdText}
+          spellcheck="false"
+          autocapitalize="off"
+          autocorrect="off"
+          autocomplete="off"
+          aria-label="Markdown source"
+        ></textarea>
+      </section>
+    {:else}
+      <article class="prose" id="doc-content" aria-label={view.title} bind:this={proseEl}>{@html view.html}</article>
+      <nav class="toc" aria-label="Contents">
+        <p class="toc-title">Contents</p>
+        {#if tocItems.length}
+          <TocList items={tocItems} onpick={scrollToSection} />
+        {:else}
+          <p class="state-text">No sections.</p>
+        {/if}
+      </nav>
+    {/if}
   </div>
   <p class="page-version" title="Build version">{VERSION_LABEL}</p>
 </div>
