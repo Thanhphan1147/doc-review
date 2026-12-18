@@ -112,6 +112,22 @@ export function createApiRouter(store) {
       .json(result);
   }));
 
+  // Edit mode: a preview applies one delete or update to the draft markdown in
+  // memory and returns the result — nothing is stored and no version is made.
+  r.post('/docs/:slug/edit-preview', wrap((req, res) => {
+    res.json(store.previewEdit(req.params.slug, req.body ?? {}));
+  }));
+
+  // Committing an edit session: every staged delete and update lands as one
+  // version on top of the head.
+  r.post('/docs/:slug/commits', wrap((req, res) => {
+    const result = store.commitEdits(req.params.slug, req.body ?? {});
+    res
+      .status(201)
+      .location(`/api/docs/${encodeURIComponent(req.params.slug)}/content?version=${encodeURIComponent(result.version.id)}`)
+      .json(result);
+  }));
+
   // The hand-off: the reviewer marks the head ready for an agent to pick up,
   // the agent registers the next version on top of it, and the reviewer can
   // roll that back with a reason the next run reads.

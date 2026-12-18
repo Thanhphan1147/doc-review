@@ -104,7 +104,7 @@
     ></textarea>
 
     <p class="delete-note">
-      This replaces the selected text and registers the next version as current. Notes on {versionId} stay with that version.
+      This replaces the selected text in the edit draft. Nothing is saved yet: press Apply in the edit bar and all staged edits land as one new version. Notes on {versionId} stay with that version.
     </p>
 
     {#if error}
@@ -114,7 +114,7 @@
     <div class="composer-actions">
       <span class="spacer"></span>
       <button type="button" class="btn-text" onclick={() => closeDialog()} disabled={busy}>Cancel</button>
-      <button type="submit" class="btn-primary" disabled={!canSave}>{busy ? 'Saving…' : 'Save update'}</button>
+      <button type="submit" class="btn-primary" disabled={!canSave}>{busy ? 'Applying…' : 'Apply update'}</button>
     </div>
   </form>
 </dialog>

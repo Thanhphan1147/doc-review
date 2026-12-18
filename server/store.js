@@ -43,6 +43,20 @@ function humanize(slug) {
   return s ? s[0].toUpperCase() + s.slice(1) : slug;
 }
 
+// The history note for one edit — shared by the in-memory edit preview and the
+// version a commit registers, so a session's squash reads the same as its steps.
+function deletionNote(quote) {
+  const short = quote.length > 80 ? `${quote.slice(0, 79)}…` : quote;
+  return `Deleted: “${short}”`;
+}
+
+function updateNote(quote, text) {
+  const short = (s, n) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
+  const oldShort = short(quote, 48);
+  const newShort = short(text.replace(/\s+/g, ' ').trim(), 48);
+  return `Updated: “${oldShort}” → “${newShort}”`;
+}
+
 export function createStore({ docsDir, dataDir }) {
   /** @type {Map<string, any>} slug -> meta */
   const metas = new Map();
@@ -853,8 +867,7 @@ export function createStore({ docsDir, dataDir }) {
       throw err;
     }
     const quote = result.quote;
-    const short = quote.length > 80 ? `${quote.slice(0, 79)}…` : quote;
-    const { version, doc, pruned, notesRemoved } = registerVersion(slug, { baseId: meta.head, markdown: result.markdown, note: `Deleted: “${short}”` });
+    const { version, doc, pruned, notesRemoved } = registerVersion(slug, { baseId: meta.head, markdown: result.markdown, note: deletionNote(quote) });
     return {
       version,
       doc,
@@ -894,13 +907,10 @@ export function createStore({ docsDir, dataDir }) {
       if (err instanceof UpdateError) throw new HttpError(422, 'cannot_update', err.message);
       throw err;
     }
-    const short = (s, n) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
-    const oldShort = short(result.quote, 48);
-    const newShort = short(result.text.replace(/\s+/g, ' ').trim(), 48);
     const { version, doc, pruned, notesRemoved } = registerVersion(slug, {
       baseId: meta.head,
       markdown: result.markdown,
-      note: `Updated: “${oldShort}” → “${newShort}”`,
+      note: updateNote(result.quote, result.text),
     });
     return {
       version,
@@ -916,6 +926,105 @@ export function createStore({ docsDir, dataDir }) {
         text: result.text,
       },
     };
+  }
+
+  /**
+   * Edit mode, step one: apply one delete or update to the draft `markdown` in
+   * memory and hand back the new markdown with its rendered form, sections and
+   * history note. Nothing is written and no version is made — the reviewer can
+   * stack as many of these as they like and commit the result as one version.
+   */
+  function previewEdit(slug, { markdown, kind, start, end, text } = {}) {
+    requireMeta(slug);
+    if (typeof markdown !== 'string' || !markdown.trim()) {
+      throw new HttpError(400, 'invalid_edit', 'An edit preview needs the markdown it applies to');
+    }
+    if (markdown.length > MAX_DOC_MARKDOWN) {
+      throw new HttpError(422, 'cannot_edit', `The markdown is too long (${MAX_DOC_MARKDOWN} characters max)`);
+    }
+    if (kind !== 'delete' && kind !== 'update') {
+      throw new HttpError(400, 'invalid_edit', 'kind must be "delete" or "update"');
+    }
+    if (!Number.isInteger(start) || !Number.isInteger(end) || start < 0 || end <= start) {
+      throw new HttpError(400, 'invalid_edit', 'An edit needs integer start and end offsets, with 0 <= start < end');
+    }
+    if (kind === 'update') {
+      if (typeof text !== 'string') {
+        throw new HttpError(400, 'invalid_update', 'An update needs a text replacement');
+      }
+      if (text.trim().length === 0) {
+        throw new HttpError(422, 'cannot_update', 'The replacement text is empty — use Delete mode to remove a passage.');
+      }
+      if (text.length > MAX_UPDATE_TEXT) {
+        throw new HttpError(422, 'cannot_update', `The replacement text is too long (${MAX_UPDATE_TEXT} characters max).`);
+      }
+    }
+    let nextMarkdown;
+    let quote;
+    let nextText = null;
+    try {
+      if (kind === 'delete') {
+        const result = applyDeletion(markdown, { start, end });
+        nextMarkdown = result.markdown;
+        quote = result.quote;
+      } else {
+        const result = applyUpdate(markdown, { start, end, text });
+        nextMarkdown = result.markdown;
+        quote = result.quote;
+        nextText = result.text;
+      }
+    } catch (err) {
+      if (err instanceof DeletionError) throw new HttpError(422, 'cannot_delete', err.message);
+      if (err instanceof UpdateError) throw new HttpError(422, 'cannot_update', err.message);
+      throw err;
+    }
+    const parsed = renderMarkdown(nextMarkdown, { omitTitle: true });
+    return {
+      slug,
+      kind,
+      markdown: nextMarkdown,
+      html: parsed.html,
+      title: parsed.title ?? null,
+      titleSection: parsed.titleSection,
+      sections: parsed.sections,
+      words: parsed.words,
+      lineCount: parsed.lineCount,
+      quote,
+      text: nextText,
+      note: kind === 'delete' ? deletionNote(quote) : updateNote(quote, nextText),
+    };
+  }
+
+  /**
+   * Edit mode, step two: the whole staged session (any number of deletes and
+   * updates, already applied to `markdown` by previews) lands as one version on
+   * top of the head. Refused like an agent version when the base is stale or the
+   * markdown is identical to the head.
+   */
+  function commitEdits(slug, { baseId, markdown, note } = {}) {
+    const meta = requireMeta(slug);
+    if (typeof baseId !== 'string' || !baseId.trim()) {
+      throw new HttpError(400, 'invalid_version', 'A commit needs baseId — the head version it was built on');
+    }
+    if (baseId !== meta.head) {
+      throw new HttpError(409, 'version_conflict', `Base version "${baseId}" is not the current head "${meta.head}"`);
+    }
+    if (typeof markdown !== 'string' || !markdown.trim()) {
+      throw new HttpError(400, 'invalid_markdown', 'A commit needs markdown content');
+    }
+    if (markdown.length > MAX_AGENT_MARKDOWN) {
+      throw new HttpError(422, 'cannot_commit', `The markdown is too long (${MAX_AGENT_MARKDOWN} characters max)`);
+    }
+    let cleanNote = null;
+    if (note !== undefined && note !== null) {
+      if (typeof note !== 'string') throw new HttpError(400, 'invalid_note', 'The note must be text');
+      const trimmed = note.trim();
+      if (trimmed) cleanNote = trimmed.length > MAX_NOTE ? `${trimmed.slice(0, MAX_NOTE - 1)}…` : trimmed;
+    }
+    if (markdown === readVersionMarkdown(slug, meta.head)) {
+      throw new HttpError(422, 'cannot_commit', 'The commit is identical to the current head');
+    }
+    return registerVersion(slug, { baseId, markdown, note: cleanNote });
   }
 
   return {
@@ -940,6 +1049,8 @@ export function createStore({ docsDir, dataDir }) {
     getRejections,
     deleteText,
     updateText,
+    previewEdit,
+    commitEdits,
     createDocument,
     deleteDocument,
     deleteVersion,

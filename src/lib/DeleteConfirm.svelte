@@ -65,9 +65,9 @@
     </div>
     <p class="delete-note">
       {#if isSection}
-        This deletes the heading and everything under it (sub-sections included) and registers the next version as current. Notes on {versionId} stay with that version.
+        This deletes the heading and everything under it (sub-sections included) from the edit draft. Nothing is saved yet: press Apply in the edit bar and all staged edits land as one new version. Notes on {versionId} stay with that version.
       {:else}
-        This removes the selected text and registers the next version as current. Notes on {versionId} stay with that version.
+        This removes the selected text from the edit draft. Nothing is saved yet: press Apply in the edit bar and all staged edits land as one new version. Notes on {versionId} stay with that version.
       {/if}
     </p>
 
@@ -81,7 +81,7 @@
         Cancel
       </button>
       <button type="button" class="btn-danger-fill" onclick={onconfirm} disabled={busy}>
-        {busy ? 'Deleting…' : 'Delete'}
+        {busy ? 'Applying…' : 'Delete'}
       </button>
     </div>
   </div>
