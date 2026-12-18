@@ -82,6 +82,10 @@ export const api = {
   deleteText: (slug, body) => sendJson('POST', `/api/docs/${seg(slug)}/deletions`, body),
   // Replaces the selected text in the head version and registers the next version.
   updateText: (slug, body) => sendJson('POST', `/api/docs/${seg(slug)}/updates`, body),
+  // Edit mode: preview one delete/update against the draft markdown without storing
+  // anything, then commit the whole staged session as one version.
+  editPreview: (slug, body) => sendJson('POST', `/api/docs/${seg(slug)}/edit-preview`, body),
+  commitEdits: (slug, body) => sendJson('POST', `/api/docs/${seg(slug)}/commits`, body),
   // Hand-off: mark the head ready for an agent, read the rollback record, roll back with a reason.
   markReady: (slug, body) => sendJson('POST', `/api/docs/${seg(slug)}/ready`, body),
   events: (slug) => getJson(`/api/docs/${seg(slug)}/events`),
